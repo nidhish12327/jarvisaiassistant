@@ -1,0 +1,1639 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="JARVIS - Advanced AI Voice Assistant with Extended Capabilities">
+    <title>JARVIS - Advanced AI Assistant</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>">
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @keyframes gridFlow { from { transform: translate(0,0); } to { transform: translate(50px,50px); } }
+        @keyframes pulse { 0%,100% { opacity:1; transform:scale(1); } 50% { opacity:0.7; transform:scale(1.05); } }
+        @keyframes fadeIn { from { opacity:0; transform:translateY(20px); } to { opacity:1; transform:translateY(0); } }
+        @keyframes glow { 0%,100% { box-shadow: 0 0 20px rgba(0,255,255,0.5); } 50% { box-shadow: 0 0 40px rgba(0,255,255,0.8); } }
+        .grid-bg { background-image: linear-gradient(rgba(0,255,255,0.1) 1px, transparent 1px), linear-gradient(90deg, rgba(0,255,255,0.1) 1px, transparent 1px); background-size: 50px 50px; animation: gridFlow 20s linear infinite; }
+        .message-appear { animation: fadeIn 0.4s ease-out; }
+        .glow-effect { animation: glow 3s ease-in-out infinite; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        function JARVIS() {
+            const [messages, setMessages] = useState([]);
+            const [input, setInput] = useState('');
+            const [isListening, setIsListening] = useState(false);
+            const [isProcessing, setIsProcessing] = useState(false);
+            const [voiceEnabled, setVoiceEnabled] = useState(true);
+            const [backgroundListening, setBackgroundListening] = useState(false);
+            const [systemStats, setSystemStats] = useState({ time: '', date: '', battery: 'N/A' });
+            const [commandHistory, setCommandHistory] = useState([]);
+            const messagesEndRef = useRef(null);
+            const recognitionRef = useRef(null);
+            const backgroundRecognitionRef = useRef(null);
+            const WAKE_WORD = 'jarvis';
+
+            useEffect(() => {
+                initPermissionsAndSpeech();
+                setMessages([{ role: 'assistant', content: 'All systems operational, sir. Advanced protocols initialized. Voice recognition active. How may I assist you today?' }]);
+                if ('speechSynthesis' in window) {
+                    window.speechSynthesis.onvoiceschanged = () => window.speechSynthesis.getVoices();
+                }
+                updateSystemStats();
+                const interval = setInterval(updateSystemStats, 1000);
+                return () => clearInterval(interval);
+            }, []);
+
+            useEffect(() => {
+                messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+            }, [messages]);
+
+            useEffect(() => {
+                if (backgroundListening) {
+                    try { backgroundRecognitionRef.current?.start(); } catch (e) {}
+                } else {
+                    try { backgroundRecognitionRef.current?.stop(); } catch (e) {}
+                }
+            }, [backgroundListening]);
+
+            const updateSystemStats = () => {
+                const now = new Date();
+                setSystemStats({
+                    time: now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+                    date: now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+                    battery: navigator.getBattery ? 'Checking...' : 'N/A'
+                });
+                
+                if (navigator.getBattery) {
+                    navigator.getBattery().then(battery => {
+                        const level = Math.round(battery.level * 100);
+                        const charging = battery.charging ? ' ⚡' : '';
+                        setSystemStats(prev => ({ ...prev, battery: `${level}%${charging}` }));
+                    });
+                }
+            };
+
+            const initPermissionsAndSpeech = async () => {
+                try {
+                    if (navigator.mediaDevices?.getUserMedia) {
+                        await navigator.mediaDevices.getUserMedia({ audio: true });
+                    }
+                    if ('Notification' in window && Notification.permission === 'default') {
+                        await Notification.requestPermission();
+                    }
+                } catch (e) { console.log('Permission request:', e); }
+                
+                initSpeechRecognition();
+            };
+
+            const initSpeechRecognition = () => {
+                if (!('webkitSpeechRecognition' in window || 'SpeechRecognition' in window)) return;
+                const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+                
+                recognitionRef.current = new SR();
+                recognitionRef.current.continuous = false;
+                recognitionRef.current.interimResults = false;
+                recognitionRef.current.lang = 'en-US';
+                recognitionRef.current.onresult = (e) => {
+                    const text = e.results[0][0].transcript;
+                    setInput(text);
+                    if (backgroundListening) {
+                        setTimeout(() => {
+                            handleSend(text);
+                            setTimeout(() => { try { backgroundRecognitionRef.current?.start(); } catch(e){} }, 2000);
+                        }, 500);
+                    }
+                };
+                recognitionRef.current.onend = () => setIsListening(false);
+                recognitionRef.current.onerror = () => setIsListening(false);
+
+                backgroundRecognitionRef.current = new SR();
+                backgroundRecognitionRef.current.continuous = true;
+                backgroundRecognitionRef.current.interimResults = true;
+                backgroundRecognitionRef.current.lang = 'en-US';
+                backgroundRecognitionRef.current.onresult = (e) => {
+                    const text = Array.from(e.results).map(r => r[0].transcript).join('').toLowerCase();
+                    if (text.includes(WAKE_WORD)) handleWake();
+                };
+                backgroundRecognitionRef.current.onend = () => {
+                    if (backgroundListening) setTimeout(() => { try { backgroundRecognitionRef.current?.start(); } catch(e){} }, 1000);
+                };
+            };
+
+            const handleWake = () => {
+                if ('Notification' in window && Notification.permission === 'granted') {
+                    new Notification('JARVIS', { body: 'At your service, sir.', icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">⚡</text></svg>' });
+                }
+                addMessage('assistant', 'Yes, sir? How may I be of assistance?');
+                try { backgroundRecognitionRef.current?.stop(); } catch(e){}
+                setTimeout(() => {
+                    try { recognitionRef.current?.start(); setIsListening(true); } catch(e){}
+                }, 1000);
+            };
+
+            const addMessage = (role, content) => {
+                setMessages(prev => [...prev, { role, content, timestamp: new Date().toLocaleTimeString() }]);
+                if (role === 'assistant' && voiceEnabled) speak(content);
+            };
+
+            const speak = (text) => {
+                if (!voiceEnabled || !('speechSynthesis' in window)) return;
+                window.speechSynthesis.cancel();
+                const u = new SpeechSynthesisUtterance(text);
+                const voices = window.speechSynthesis.getVoices();
+                const british = voices.find(v => v.lang === 'en-GB' || v.name.includes('British') || v.name.includes('UK') || v.name.includes('Daniel'));
+                if (british) u.voice = british;
+                u.rate = 0.95;
+                u.pitch = 0.9;
+                u.volume = 1;
+                window.speechSynthesis.speak(u);
+            };
+
+            const handleSend = (text = null) => {
+                const msg = text || input.trim();
+                if (!msg || isProcessing) return;
+                addMessage('user', msg);
+                setCommandHistory(prev => [...prev, msg]);
+                setInput('');
+                setIsProcessing(true);
+                setTimeout(() => {
+                    const response = processCommand(msg);
+                    addMessage('assistant', response);
+                    setIsProcessing(false);
+                }, 800);
+            };
+
+            const processCommand = (message) => {
+                const lower = message.toLowerCase();
+
+                // ADVANCED FEATURES - Math Calculations
+                if (lower.match(/\b(calculate|compute|solve|math)\b/) || lower.match(/[\d+\-*/()]/)) {
+                    const mathExpression = message.replace(/calculate|compute|solve|what is|equals|plus|minus|times|divided by/gi, '')
+                        .replace(/plus/gi, '+')
+                        .replace(/minus/gi, '-')
+                        .replace(/times|multiplied by/gi, '*')
+                        .replace(/divided by/gi, '/')
+                        .replace(/[^\d+\-*/.()]/g, '')
+                        .trim();
+                    
+                    if (mathExpression) {
+                        try {
+                            const result = eval(mathExpression);
+                            return `The result is ${result}, sir. Calculation complete.`;
+                        } catch (e) {
+                            return 'I apologize, sir. That mathematical expression appears to be invalid. Could you rephrase it?';
+                        }
+                    }
+                }
+
+                // ADVANCED - Remember Notes
+                if (lower.match(/\b(remember|note|remind me)\b/) && !lower.includes('remind me to')) {
+                    const note = message.replace(/remember|note|remind me|that|to/gi, '').trim();
+                    if (note) {
+                        const notes = JSON.parse(localStorage.getItem('jarvis_notes') || '[]');
+                        notes.push({ text: note, timestamp: new Date().toISOString() });
+                        localStorage.setItem('jarvis_notes', JSON.stringify(notes));
+                        return `Noted, sir. I have recorded: "${note}". I shall remember this.`;
+                    }
+                }
+
+                // ADVANCED - Recall Notes
+                if (lower.match(/\b(what do you remember|recall|my notes|show notes)\b/)) {
+                    const notes = JSON.parse(localStorage.getItem('jarvis_notes') || '[]');
+                    if (notes.length === 0) {
+                        return 'I have no notes recorded, sir. Would you like me to remember something?';
+                    }
+                    const notesList = notes.map((n, i) => `${i + 1}. ${n.text}`).join('. ');
+                    return `I have ${notes.length} note(s), sir: ${notesList}`;
+                }
+
+                // ADVANCED - Clear Notes
+                if (lower.match(/\b(clear notes|delete notes|forget)\b/)) {
+                    localStorage.removeItem('jarvis_notes');
+                    return 'All notes have been cleared from memory, sir.';
+                }
+
+                // ADVANCED - Set Timer
+                if (lower.match(/\b(timer|set timer|start timer)\b/)) {
+                    const minutes = message.match(/\d+/);
+                    if (minutes) {
+                        const mins = parseInt(minutes[0]);
+                        setTimeout(() => {
+                            speak('Timer complete, sir.');
+                            if ('Notification' in window && Notification.permission === 'granted') {
+                                new Notification('JARVIS Timer', { body: `Your ${mins} minute timer is complete!` });
+                            }
+                            alert(`Timer Complete! ${mins} minutes have elapsed.`);
+                        }, mins * 60 * 1000);
+                        return `Timer set for ${mins} minute(s), sir. I shall notify you when time is up.`;
+                    }
+                }
+
+                // ADVANCED - Unit Conversions
+                if (lower.includes('convert')) {
+                    // Temperature
+                    if (lower.includes('celsius') && lower.includes('fahrenheit')) {
+                        const num = parseFloat(message.match(/\d+\.?\d*/));
+                        if (!isNaN(num)) {
+                            if (lower.includes('to fahrenheit')) {
+                                const result = (num * 9/5) + 32;
+                                return `${num}°C is ${result.toFixed(1)}°F, sir.`;
+                            } else {
+                                const result = (num - 32) * 5/9;
+                                return `${num}°F is ${result.toFixed(1)}°C, sir.`;
+                            }
+                        }
+                    }
+                    // Distance
+                    if (lower.includes('km') || lower.includes('miles')) {
+                        const num = parseFloat(message.match(/\d+\.?\d*/));
+                        if (!isNaN(num)) {
+                            if (lower.includes('to miles')) {
+                                return `${num} kilometers is ${(num * 0.621371).toFixed(2)} miles, sir.`;
+                            } else {
+                                return `${num} miles is ${(num * 1.60934).toFixed(2)} kilometers, sir.`;
+                            }
+                        }
+                    }
+                }
+
+                // ADVANCED - Generate Random Number
+                if (lower.match(/\b(random number|pick a number|generate number)\b/)) {
+                    const match = message.match(/\d+/g);
+                    if (match && match.length >= 2) {
+                        const min = parseInt(match[0]);
+                        const max = parseInt(match[1]);
+                        const random = Math.floor(Math.random() * (max - min + 1)) + min;
+                        return `Random number between ${min} and ${max} is ${random}, sir.`;
+                    }
+                    const random = Math.floor(Math.random() * 100) + 1;
+                    return `Your random number is ${random}, sir.`;
+                }
+
+                // ADVANCED - Flip Coin
+                if (lower.match(/\b(flip coin|coin flip|heads or tails)\b/)) {
+                    const result = Math.random() < 0.5 ? 'Heads' : 'Tails';
+                    return `The coin shows ${result}, sir.`;
+                }
+
+                // ADVANCED - Roll Dice
+                if (lower.match(/\b(roll dice|dice roll|throw dice)\b/)) {
+                    const dice = Math.floor(Math.random() * 6) + 1;
+                    return `The dice shows ${dice}, sir.`;
+                }
+
+                // ADVANCED - Text to Speech any text
+                if (lower.match(/\b(say|speak|repeat)\b/) && lower.length > 10) {
+                    const textToSpeak = message.replace(/say|speak|repeat|out loud/gi, '').trim();
+                    if (textToSpeak) {
+                        speak(textToSpeak);
+                        return `Speaking: "${textToSpeak}"`;
+                    }
+                }
+
+                // ADVANCED - Tell Joke
+                if (lower.match(/\b(joke|tell me a joke|make me laugh|funny)\b/)) {
+                    const jokes = [
+                        'Why do programmers prefer dark mode? Because light attracts bugs, sir.',
+                        'I would tell you a UDP joke, but you might not get it, sir.',
+                        'There are only 10 types of people in the world: those who understand binary and those who do not, sir.',
+                        'Why did the developer go broke? Because he used up all his cache, sir.',
+                        'A SQL query walks into a bar, walks up to two tables and asks: "Can I join you?", sir.'
+                    ];
+                    return jokes[Math.floor(Math.random() * jokes.length)];
+                }
+
+                // GAMES - Number Guessing Game
+                if (lower.match(/\b(play|start|begin)\b/) && lower.match(/\b(game|guessing|number)\b/)) {
+                    const randomNum = Math.floor(Math.random() * 100) + 1;
+                    sessionStorage.setItem('jarvis_number_game', randomNum);
+                    sessionStorage.setItem('jarvis_game_attempts', '0');
+                    return `Number guessing game started, sir! I've chosen a number between 1 and 100. Try to guess it by saying "guess" followed by your number.`;
+                }
+
+                // GAMES - Guess Number
+                if (lower.includes('guess') && /\d+/.test(lower)) {
+                    const savedNum = sessionStorage.getItem('jarvis_number_game');
+                    if (!savedNum) {
+                        return 'No game in progress, sir. Say "play guessing game" to start.';
+                    }
+                    const targetNum = parseInt(savedNum);
+                    const guessNum = parseInt(lower.match(/\d+/)[0]);
+                    const attempts = parseInt(sessionStorage.getItem('jarvis_game_attempts') || '0') + 1;
+                    sessionStorage.setItem('jarvis_game_attempts', attempts.toString());
+                    
+                    if (guessNum === targetNum) {
+                        sessionStorage.removeItem('jarvis_number_game');
+                        sessionStorage.removeItem('jarvis_game_attempts');
+                        return `Excellent, sir! You guessed it correctly! The number was ${targetNum}. You took ${attempts} attempt${attempts > 1 ? 's' : ''}. Well done!`;
+                    } else if (guessNum < targetNum) {
+                        return `Too low, sir. Try a higher number. Attempts: ${attempts}`;
+                    } else {
+                        return `Too high, sir. Try a lower number. Attempts: ${attempts}`;
+                    }
+                }
+
+                // GAMES - Rock Paper Scissors
+                if (lower.match(/\b(rock|paper|scissors)\b/)) {
+                    const choices = ['rock', 'paper', 'scissors'];
+                    const userChoice = lower.includes('rock') ? 'rock' : lower.includes('paper') ? 'paper' : 'scissors';
+                    const jarvisChoice = choices[Math.floor(Math.random() * 3)];
+                    
+                    let result = '';
+                    if (userChoice === jarvisChoice) {
+                        result = `It's a tie, sir! We both chose ${jarvisChoice}.`;
+                    } else if (
+                        (userChoice === 'rock' && jarvisChoice === 'scissors') ||
+                        (userChoice === 'paper' && jarvisChoice === 'rock') ||
+                        (userChoice === 'scissors' && jarvisChoice === 'paper')
+                    ) {
+                        result = `You win, sir! You chose ${userChoice} and I chose ${jarvisChoice}. Well played!`;
+                    } else {
+                        result = `I win this round, sir. You chose ${userChoice} and I chose ${jarvisChoice}. Shall we play again?`;
+                    }
+                    return result;
+                }
+
+                // GAMES - Tic Tac Toe
+                if (lower.match(/\b(tic tac toe|tictactoe|play tic)\b/)) {
+                    openTicTacToe();
+                    return 'Opening Tic Tac Toe game, sir. Let\'s see your strategy!';
+                }
+
+                // GAMES - Snake Game
+                if (lower.match(/\b(snake|snake game|play snake)\b/)) {
+                    openSnakeGame();
+                    return 'Opening Snake game, sir. Good luck and enjoy!';
+                }
+
+                // GAMES - Memory Game
+                if (lower.match(/\b(memory|memory game|play memory)\b/)) {
+                    openMemoryGame();
+                    return 'Opening Memory game, sir. Test your cognitive abilities!';
+                }
+
+                // GAMES - 2048 Game
+                if (lower.match(/\b(2048|twenty forty eight|play 2048)\b/)) {
+                    open2048Game();
+                    return 'Opening 2048 game, sir. Slide and combine to reach 2048!';
+                }
+
+                // GAMES - Hangman
+                if (lower.match(/\b(hangman|hang man|play hangman)\b/)) {
+                    const words = ['javascript', 'computer', 'programming', 'algorithm', 'database', 'software', 'network'];
+                    const word = words[Math.floor(Math.random() * words.length)];
+                    sessionStorage.setItem('jarvis_hangman_word', word);
+                    sessionStorage.setItem('jarvis_hangman_guessed', '');
+                    sessionStorage.setItem('jarvis_hangman_wrong', '0');
+                    const display = word.split('').map(() => '_').join(' ');
+                    return `Hangman started, sir! Word: ${display}. Say "guess" followed by a letter. You have 6 wrong guesses.`;
+                }
+
+                // GAMES - Guess Letter (Hangman)
+                if (lower.includes('guess') && /\b[a-z]\b/.test(lower) && sessionStorage.getItem('jarvis_hangman_word')) {
+                    const word = sessionStorage.getItem('jarvis_hangman_word');
+                    const guessed = sessionStorage.getItem('jarvis_hangman_guessed') || '';
+                    const letter = lower.match(/\b[a-z]\b/)[0];
+                    
+                    if (guessed.includes(letter)) {
+                        return `You already guessed "${letter}", sir. Try another.`;
+                    }
+                    
+                    const newGuessed = guessed + letter;
+                    sessionStorage.setItem('jarvis_hangman_guessed', newGuessed);
+                    
+                    let wrong = parseInt(sessionStorage.getItem('jarvis_hangman_wrong'));
+                    
+                    if (!word.includes(letter)) {
+                        wrong++;
+                        sessionStorage.setItem('jarvis_hangman_wrong', wrong.toString());
+                        if (wrong >= 6) {
+                            sessionStorage.removeItem('jarvis_hangman_word');
+                            sessionStorage.removeItem('jarvis_hangman_guessed');
+                            sessionStorage.removeItem('jarvis_hangman_wrong');
+                            return `Game over, sir. The word was "${word}". You used all 6 guesses.`;
+                        }
+                        const display = word.split('').map(l => newGuessed.includes(l) ? l : '_').join(' ');
+                        return `Wrong guess, sir. ${6 - wrong} guesses left. Word: ${display}`;
+                    }
+                    
+                    const display = word.split('').map(l => newGuessed.includes(l) ? l : '_').join(' ');
+                    
+                    if (!display.includes('_')) {
+                        sessionStorage.removeItem('jarvis_hangman_word');
+                        sessionStorage.removeItem('jarvis_hangman_guessed');
+                        sessionStorage.removeItem('jarvis_hangman_wrong');
+                        return `Brilliant, sir! You won! The word was "${word}". Excellent deduction!`;
+                    }
+                    
+                    return `Correct, sir! Word: ${display}. Keep going!`;
+                }
+
+                // GAMES - Blackjack
+                if (lower.match(/\b(blackjack|black jack|21|play blackjack)\b/)) {
+                    openBlackjack();
+                    return 'Opening Blackjack, sir. Try to get 21 without busting!';
+                }
+
+                // GAMES - Simon Says
+                if (lower.match(/\b(simon says|simon|play simon)\b/)) {
+                    openSimonSays();
+                    return 'Opening Simon Says, sir. Memory pattern game loading!';
+                }
+
+                // GAMES - Minesweeper
+                if (lower.match(/\b(minesweeper|mines|play minesweeper)\b/)) {
+                    openMinesweeper();
+                    return 'Opening Minesweeper, sir. Find all mines without clicking them!';
+                }
+
+                // GAMES - Tetris
+                if (lower.match(/\b(tetris|play tetris)\b/)) {
+                    openTetris();
+                    return 'Opening Tetris, sir. Classic block-stacking game loading!';
+                }
+
+                // GAMES - Breakout
+                if (lower.match(/\b(breakout|brick breaker|play breakout)\b/)) {
+                    openBreakout();
+                    return 'Opening Breakout, sir. Break all the bricks!';
+                }
+
+                // GAMES - Flappy Bird
+                if (lower.match(/\b(flappy|flappy bird|play flappy)\b/)) {
+                    openFlappyBird();
+                    return 'Opening Flappy Bird, sir. Tap to fly!';
+                }
+
+                // GAMES - Pong
+                if (lower.match(/\b(pong|play pong)\b/)) {
+                    openPong();
+                    return 'Opening Pong, sir. Classic arcade game ready!';
+                }
+
+                // GAMES - Space Invaders
+                if (lower.match(/\b(space invaders|invaders|play space)\b/)) {
+                    openSpaceInvaders();
+                    return 'Opening Space Invaders, sir. Defend Earth from alien invasion!';
+                }
+
+                // GAMES - Solitaire
+                if (lower.match(/\b(solitaire|klondike|play solitaire)\b/)) {
+                    window.open('https://www.solitr.com', '_blank');
+                    return 'Opening Solitaire, sir. Classic card game loading.';
+                }
+
+                // GAMES - Chess
+                if (lower.match(/\b(chess|play chess)\b/)) {
+                    window.open('https://www.chess.com/play/computer', '_blank');
+                    return 'Opening Chess, sir. The ultimate strategy game awaits.';
+                }
+
+                // GAMES - Checkers
+                if (lower.match(/\b(checkers|draughts|play checkers)\b/)) {
+                    window.open('https://www.247checkers.com', '_blank');
+                    return 'Opening Checkers, sir. Board game ready.';
+                }
+
+                // GAMES - Sudoku
+                if (lower.match(/\b(sudoku|play sudoku)\b/)) {
+                    window.open('https://sudoku.com', '_blank');
+                    return 'Opening Sudoku, sir. Number puzzle game loading.';
+                }
+
+                // GAMES - Crossword
+                if (lower.match(/\b(crossword|play crossword)\b/)) {
+                    window.open('https://www.merriam-webster.com/games/daily-crossword', '_blank');
+                    return 'Opening Crossword puzzle, sir. Word challenge ready.';
+                }
+
+                // GAMES - Wordle
+                if (lower.match(/\b(wordle|play wordle)\b/)) {
+                    window.open('https://www.nytimes.com/games/wordle', '_blank');
+                    return 'Opening Wordle, sir. Daily word puzzle loading.';
+                }
+
+                // GAMES - Pac-Man
+                if (lower.match(/\b(pacman|pac man|pac-man|play pacman)\b/)) {
+                    window.open('https://www.google.com/search?q=pacman', '_blank');
+                    return 'Opening Pac-Man, sir. Classic arcade game ready!';
+                }
+
+                // GAMES - Doodle Jump
+                if (lower.match(/\b(doodle|doodle jump|play doodle)\b/)) {
+                    window.open('https://poki.com/en/g/doodle-jump', '_blank');
+                    return 'Opening Doodle Jump, sir. Keep jumping higher!';
+                }
+
+                // GAMES - Candy Crush
+                if (lower.match(/\b(candy crush|candy|play candy)\b/)) {
+                    window.open('https://king.com/play/candycrush', '_blank');
+                    return 'Opening Candy Crush, sir. Match-3 puzzle game loading.';
+                }
+
+                // GAMES - Typing Test
+                if (lower.match(/\b(typing test|typing game|typing speed)\b/)) {
+                    window.open('https://www.typing.com/student/typing-test/1-minute', '_blank');
+                    return 'Opening typing test, sir. Let\'s measure your typing speed.';
+                }
+
+                // GAMES - Poker
+                if (lower.match(/\b(poker|texas holdem|play poker)\b/)) {
+                    window.open('https://www.247freepoker.com', '_blank');
+                    return 'Opening Poker, sir. Good luck at the tables!';
+                }
+
+                // GAMES - Mahjong
+                if (lower.match(/\b(mahjong|mahjongg|play mahjong)\b/)) {
+                    window.open('https://mahjong.com', '_blank');
+                    return 'Opening Mahjong, sir. Tile-matching game ready.';
+                }
+
+                // GAMES - Pool/Billiards
+                if (lower.match(/\b(pool|billiards|8 ball|eight ball)\b/)) {
+                    window.open('https://www.miniclip.com/games/8-ball-pool-multiplayer', '_blank');
+                    return 'Opening 8 Ball Pool, sir. Billiards game loading.';
+                }
+
+                // GAMES - Bowling
+                if (lower.match(/\b(bowling|play bowling)\b/)) {
+                    window.open('https://poki.com/en/g/bowling-stars', '_blank');
+                    return 'Opening Bowling, sir. Strike time!';
+                }
+
+                // GAMES - Racing
+                if (lower.match(/\b(racing|race game|car race)\b/)) {
+                    window.open('https://poki.com/en/g/racing-limits', '_blank');
+                    return 'Opening Racing game, sir. Start your engines!';
+                }
+
+                // GAMES - Fighting
+                if (lower.match(/\b(fighting game|fight|combat)\b/)) {
+                    window.open('https://poki.com/en/g/stickman-fighter-epic-battle', '_blank');
+                    return 'Opening Fighting game, sir. Combat ready!';
+                }
+
+                // GAMES - Shooting
+                if (lower.match(/\b(shooting game|shooter|fps)\b/)) {
+                    window.open('https://poki.com/en/g/krunker-io', '_blank');
+                    return 'Opening Shooter game, sir. FPS action loading!';
+                }
+
+                // GAMES - Platformer
+                if (lower.match(/\b(platformer|platform game)\b/)) {
+                    window.open('https://poki.com/en/g/vex-5', '_blank');
+                    return 'Opening Platformer game, sir. Jump and run!';
+                }
+
+                // GAMES - Puzzle Games
+                if (lower.match(/\b(puzzle game|puzzles)\b/)) {
+                    window.open('https://poki.com/en/puzzle', '_blank');
+                    return 'Opening puzzle games collection, sir. Brain teasers ready!';
+                }
+
+                // GAMES - Adventure Games
+                if (lower.match(/\b(adventure game|adventure)\b/)) {
+                    window.open('https://poki.com/en/adventure', '_blank');
+                    return 'Opening adventure games, sir. Epic quests await!';
+                }
+
+                // GAMES - Sports Games
+                if (lower.match(/\b(sports game|sports)\b/) && !lower.includes('news')) {
+                    window.open('https://poki.com/en/sport', '_blank');
+                    return 'Opening sports games, sir. Athletic competition ready!';
+                }
+
+                // GAMES - Card Games
+                if (lower.match(/\b(card games|cards)\b/)) {
+                    window.open('https://www.247cardgames.com', '_blank');
+                    return 'Opening card games collection, sir. Multiple games available!';
+                }
+
+                // GAMES - Board Games
+                if (lower.match(/\b(board games|board)\b/)) {
+                    window.open('https://boardgamearena.com', '_blank');
+                    return 'Opening board games, sir. Classic games online!';
+                }
+
+                // GAMES - Multiplayer Games
+                if (lower.match(/\b(multiplayer|online games)\b/)) {
+                    window.open('https://poki.com/en/multiplayer', '_blank');
+                    return 'Opening multiplayer games, sir. Play with others!';
+                }
+
+                // GAMES - IO Games
+                if (lower.match(/\b(io games|agar|slither)\b/)) {
+                    window.open('https://poki.com/en/io', '_blank');
+                    return 'Opening .io games, sir. Competitive online action!';
+                }
+
+                // GAMES - Idle Games
+                if (lower.match(/\b(idle game|clicker|incremental)\b/)) {
+                    window.open('https://orteil.dashnet.org/cookieclicker', '_blank');
+                    return 'Opening Cookie Clicker, sir. The ultimate idle game!';
+                }
+
+                // GAMES - Tower Defense
+                if (lower.match(/\b(tower defense|td game)\b/)) {
+                    window.open('https://www.crazygames.com/t/tower-defense', '_blank');
+                    return 'Opening tower defense games, sir. Strategic warfare!';
+                }
+
+                // GAMES - Minecraft
+                if (lower.match(/\b(minecraft|mine craft)\b/)) {
+                    window.open('https://classic.minecraft.net', '_blank');
+                    return 'Opening Minecraft Classic, sir. Building blocks ready!';
+                }
+
+                // GAMES - Among Us
+                if (lower.match(/\b(among us|amongus)\b/)) {
+                    window.open('https://www.crazygames.com/game/among-us', '_blank');
+                    return 'Opening Among Us style game, sir. Find the impostor!';
+                }
+
+                // GAMES - Fall Guys
+                if (lower.match(/\b(fall guys|stumble)\b/)) {
+                    window.open('https://www.crazygames.com/game/stumble-guys', '_blank');
+                    return 'Opening Stumble Guys, sir. Obstacle course mayhem!';
+                }
+
+                // GAMES - Subway Surfers
+                if (lower.match(/\b(subway|subway surfers)\b/) && !lower.includes('sandwich')) {
+                    window.open('https://poki.com/en/g/subway-surfers', '_blank');
+                    return 'Opening Subway Surfers, sir. Endless runner game!';
+                }
+
+                // GAMES - Temple Run
+                if (lower.match(/\b(temple run|temple)\b/)) {
+                    window.open('https://poki.com/en/g/temple-run-2', '_blank');
+                    return 'Opening Temple Run, sir. Run for your life!';
+                }
+
+                // GAMES - Geometry Dash
+                if (lower.match(/\b(geometry dash|geometry)\b/)) {
+                    window.open('https://poki.com/en/g/geometry-dash', '_blank');
+                    return 'Opening Geometry Dash, sir. Rhythm-based platformer!';
+                }
+
+                // GAMES - All Games Portal
+                if (lower.match(/\b(all games|game list|show games|available games)\b/)) {
+                    window.open('https://poki.com', '_blank');
+                    return 'Opening games portal, sir. Hundreds of games available! I can also open specific games like Chess, Tetris, Snake, Minecraft, and many more. Just ask!';
+                }
+
+                // GAMES - Trivia Quiz
+                if (lower.match(/\b(trivia|quiz|play trivia)\b/)) {
+                    const questions = [
+                        { q: 'What is the capital of France?', a: ['Paris', 'London', 'Berlin', 'Madrid'], correct: 0 },
+                        { q: 'Who painted the Mona Lisa?', a: ['Van Gogh', 'Da Vinci', 'Picasso', 'Monet'], correct: 1 },
+                        { q: 'What is 7 x 8?', a: ['54', '56', '58', '60'], correct: 1 },
+                        { q: 'What is the largest planet?', a: ['Earth', 'Mars', 'Jupiter', 'Saturn'], correct: 2 }
+                    ];
+                    const q = questions[Math.floor(Math.random() * questions.length)];
+                    sessionStorage.setItem('jarvis_trivia', JSON.stringify(q));
+                    return `Trivia question, sir: ${q.q}. Options: 1) ${q.a[0]}, 2) ${q.a[1]}, 3) ${q.a[2]}, 4) ${q.a[3]}. Say "answer" followed by the number.`;
+                }
+
+                // GAMES - Answer Trivia
+                if (lower.includes('answer') && /\d/.test(lower)) {
+                    const triviaData = sessionStorage.getItem('jarvis_trivia');
+                    if (!triviaData) {
+                        return 'No trivia question active, sir. Say "play trivia" to start.';
+                    }
+                    const trivia = JSON.parse(triviaData);
+                    const answerNum = parseInt(lower.match(/\d/)[0]) - 1;
+                    
+                    if (answerNum === trivia.correct) {
+                        sessionStorage.removeItem('jarvis_trivia');
+                        return `Correct, sir! The answer is ${trivia.a[trivia.correct]}. Excellent knowledge! Say "play trivia" for another question.`;
+                    } else {
+                        sessionStorage.removeItem('jarvis_trivia');
+                        return `I'm afraid that's incorrect, sir. The correct answer was ${trivia.a[trivia.correct]}. Better luck next time! Say "play trivia" to try again.`;
+                    }
+                }
+
+                // GAMES - Word Scramble
+                if (lower.match(/\b(word scramble|scramble|unscramble)\b/)) {
+                    const words = ['javascript', 'python', 'computer', 'keyboard', 'monitor', 'program', 'algorithm', 'developer'];
+                    const word = words[Math.floor(Math.random() * words.length)];
+                    const scrambled = word.split('').sort(() => Math.random() - 0.5).join('');
+                    sessionStorage.setItem('jarvis_scramble', word);
+                    return `Word scramble, sir! Unscramble this: ${scrambled.toUpperCase()}. Say "solve" followed by your answer.`;
+                }
+
+                // GAMES - Solve Scramble
+                if (lower.includes('solve') && lower.length > 10) {
+                    const savedWord = sessionStorage.getItem('jarvis_scramble');
+                    if (!savedWord) {
+                        return 'No scramble game active, sir. Say "word scramble" to start.';
+                    }
+                    const userAnswer = lower.replace(/solve|the|word|is/gi, '').trim().toLowerCase();
+                    
+                    if (userAnswer === savedWord) {
+                        sessionStorage.removeItem('jarvis_scramble');
+                        return `Brilliant, sir! "${savedWord}" is correct! Impressive word skills. Say "word scramble" for another challenge.`;
+                    } else {
+                        return `Not quite, sir. Try again or say "give up" to see the answer.`;
+                    }
+                }
+
+                // GAMES - Give Up
+                if (lower.includes('give up') || lower.includes('show answer')) {
+                    const savedWord = sessionStorage.getItem('jarvis_scramble');
+                    const savedNum = sessionStorage.getItem('jarvis_number_game');
+                    if (savedWord) {
+                        sessionStorage.removeItem('jarvis_scramble');
+                        return `The word was "${savedWord}", sir. Don't worry, you'll do better next time!`;
+                    } else if (savedNum) {
+                        sessionStorage.removeItem('jarvis_number_game');
+                        return `The number was ${savedNum}, sir. Better luck next game!`;
+                    }
+                    return 'No active game to give up on, sir.';
+                }
+
+                // ADVANCED - Motivational Quote
+                if (lower.match(/\b(quote|motivate me|inspiration|inspire)\b/)) {
+                    const quotes = [
+                        '"The only way to do great work is to love what you do." - Steve Jobs',
+                        '"Innovation distinguishes between a leader and a follower." - Steve Jobs',
+                        '"The future belongs to those who believe in the beauty of their dreams." - Eleanor Roosevelt',
+                        '"Success is not final, failure is not fatal: it is the courage to continue that counts." - Winston Churchill',
+                        '"Believe you can and you\'re halfway there." - Theodore Roosevelt'
+                    ];
+                    return quotes[Math.floor(Math.random() * quotes.length)] + ', sir.';
+                }
+
+                // NEW - Password Generator
+                if (lower.match(/\b(generate password|create password|password|random password)\b/)) {
+                    const length = message.match(/\d+/)?.[0] || 16;
+                    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*';
+                    let password = '';
+                    for (let i = 0; i < Math.min(length, 32); i++) {
+                        password += chars.charAt(Math.floor(Math.random() * chars.length));
+                    }
+                    return `Generated secure password, sir: ${password}. Length: ${password.length} characters. I recommend storing it securely.`;
+                }
+
+                // NEW - QR Code Generator
+                if (lower.match(/\b(qr code|qr|generate qr)\b/)) {
+                    const text = message.replace(/qr code|qr|generate|create|make|for|of/gi, '').trim();
+                    if (text) {
+                        window.open(`https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(text)}`, '_blank');
+                        return `Generated QR code for "${text}", sir. Opening in new window.`;
+                    }
+                    return 'Please specify what to encode, sir. Example: "Generate QR code for my website"';
+                }
+
+                // NEW - Translate Text
+                if (lower.includes('translate') && lower.includes('to') && !lower.includes('open')) {
+                    const text = message.split('translate')[1]?.split('to')[0]?.trim();
+                    const lang = message.split('to')[1]?.trim();
+                    if (text && lang) {
+                        window.open(`https://translate.google.com/?sl=auto&tl=${lang}&text=${encodeURIComponent(text)}`, '_blank');
+                        return `Translating "${text}" to ${lang}, sir. Opening Google Translate.`;
+                    }
+                }
+
+                // NEW - Wikipedia Search
+                if (lower.match(/\b(wikipedia|wiki|define|what is|who is)\b/) && !lower.includes('open')) {
+                    let searchTerm = message.replace(/wikipedia|wiki|define|what is|who is|the|a|an/gi, '').trim();
+                    if (searchTerm) {
+                        window.open(`https://en.wikipedia.org/wiki/${encodeURIComponent(searchTerm)}`, '_blank');
+                        return `Opening Wikipedia page for "${searchTerm}", sir. Knowledge database loading.`;
+                    }
+                }
+
+                // NEW - Movie/Show Info
+                if (lower.match(/\b(movie|film|show|series)\b/) && (lower.includes('about') || lower.includes('info'))) {
+                    const title = message.replace(/movie|film|show|series|about|info|information|on|the/gi, '').trim();
+                    if (title) {
+                        window.open(`https://www.imdb.com/find?q=${encodeURIComponent(title)}`, '_blank');
+                        return `Searching IMDb for "${title}", sir. Film database loading.`;
+                    }
+                }
+
+                // NEW - Currency Converter
+                if (lower.includes('convert') && (lower.includes('dollar') || lower.includes('euro') || lower.includes('pound') || lower.includes('usd') || lower.includes('eur'))) {
+                    const amount = parseFloat(message.match(/\d+\.?\d*/)?.[0]);
+                    if (!isNaN(amount)) {
+                        window.open(`https://www.google.com/search?q=${amount}+${message.match(/usd|eur|gbp|inr|dollar|euro|pound|rupee/i)?.[0]}+to+${message.match(/to\s+(\w+)/i)?.[1] || 'usd'}`, '_blank');
+                        return `Converting currency, sir. Opening conversion results.`;
+                    }
+                }
+
+                // NEW - Download YouTube Video Info
+                if (lower.includes('download') && lower.includes('youtube')) {
+                    return 'To download YouTube videos, sir, I recommend using services like y2mate.com, savefrom.net, or installing browser extensions. Please ensure you have permission to download the content.';
+                }
+
+                // NEW - Create Reminder
+                if (lower.match(/\b(remind me|reminder|alert me)\b/)) {
+                    const minutes = message.match(/\d+\s*(minute|min)/i);
+                    const hours = message.match(/\d+\s*(hour|hr)/i);
+                    const task = message.replace(/remind me|reminder|alert me|to|in|after|about|\d+\s*(minute|min|hour|hr)/gi, '').trim();
+                    
+                    let delay = 0;
+                    if (minutes) delay = parseInt(minutes[0]) * 60 * 1000;
+                    else if (hours) delay = parseInt(hours[0]) * 60 * 60 * 1000;
+                    else delay = 60000; // Default 1 minute
+                    
+                    if (task && delay > 0) {
+                        setTimeout(() => {
+                            if ('Notification' in window && Notification.permission === 'granted') {
+                                new Notification('JARVIS Reminder', { body: task, icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">⏰</text></svg>' });
+                            }
+                            speak(`Reminder, sir: ${task}`);
+                            alert(`⏰ REMINDER: ${task}`);
+                        }, delay);
+                        return `Reminder set for "${task}" in ${minutes?.[0] || hours?.[0] || '1 minute'}, sir. I shall notify you.`;
+                    }
+                }
+
+                // NEW - Pomodoro Timer
+                if (lower.match(/\b(pomodoro|focus timer|work timer)\b/)) {
+                    const duration = lower.includes('short') ? 15 : 25;
+                    openPomodoroTimer(duration);
+                    return `Opening ${duration}-minute Pomodoro timer, sir. Stay focused!`;
+                }
+
+                // NEW - Color Picker/Generator
+                if (lower.match(/\b(color|colour|random color|pick color)\b/)) {
+                    const randomColor = '#' + Math.floor(Math.random()*16777215).toString(16).padStart(6, '0');
+                    const colorWindow = window.open('', '_blank', 'width=400,height=500');
+                    if (colorWindow) {
+                        colorWindow.document.write(`<!DOCTYPE html><html><head><title>Color Picker</title><style>body{margin:0;padding:40px;background:${randomColor};font-family:monospace;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;color:#fff;text-shadow:2px 2px 4px rgba(0,0,0,0.5)}.color-box{width:200px;height:200px;background:${randomColor};border:5px solid #fff;border-radius:20px;box-shadow:0 10px 30px rgba(0,0,0,0.5);margin-bottom:30px}.info{font-size:24px;margin:10px;background:rgba(0,0,0,0.7);padding:15px 30px;border-radius:10px}button{margin-top:20px;padding:15px 30px;background:#fff;border:none;border-radius:10px;font-size:18px;cursor:pointer;font-family:monospace;box-shadow:0 5px 15px rgba(0,0,0,0.3);transition:all 0.3s}button:hover{transform:scale(1.05)}</style></head><body><div class="color-box"></div><div class="info">Color: ${randomColor}</div><div class="info">RGB: ${parseInt(randomColor.slice(1,3),16)}, ${parseInt(randomColor.slice(3,5),16)}, ${parseInt(randomColor.slice(5,7),16)}</div><button onclick="location.reload()">Generate New Color</button></body></html>`);
+                    }
+                    return `Generated random color: ${randomColor}, sir. Opening color preview.`;
+                }
+
+                // NEW - ASCII Art Generator
+                if (lower.match(/\b(ascii art|ascii|text art)\b/)) {
+                    const text = message.replace(/ascii art|ascii|text art|create|make|generate|of|for/gi, '').trim() || 'JARVIS';
+                    window.open(`https://patorjk.com/software/taag/#p=display&f=Big&t=${encodeURIComponent(text)}`, '_blank');
+                    return `Generating ASCII art for "${text}", sir. Text art creator loading.`;
+                }
+
+                // NEW - Stopwatch
+                if (lower.match(/\b(stopwatch|stop watch|chronometer)\b/)) {
+                    openStopwatch();
+                    return 'Opening stopwatch, sir. Precision timing ready.';
+                }
+
+                // NEW - Morse Code
+                if (lower.includes('morse') && lower.includes('code')) {
+                    const morseCode = {
+                        'a': '.-', 'b': '-...', 'c': '-.-.', 'd': '-..', 'e': '.', 'f': '..-.', 'g': '--.', 'h': '....',
+                        'i': '..', 'j': '.---', 'k': '-.-', 'l': '.-..', 'm': '--', 'n': '-.', 'o': '---', 'p': '.--.',
+                        'q': '--.-', 'r': '.-.', 's': '...', 't': '-', 'u': '..-', 'v': '...-', 'w': '.--', 'x': '-..-',
+                        'y': '-.--', 'z': '--..', '0': '-----', '1': '.----', '2': '..---', '3': '...--', '4': '....-',
+                        '5': '.....', '6': '-....', '7': '--...', '8': '---..', '9': '----.', ' ': '/'
+                    };
+                    const text = message.replace(/morse code|morse|to morse|encode|convert|translate/gi, '').trim().toLowerCase();
+                    if (text) {
+                        const morse = text.split('').map(char => morseCode[char] || char).join(' ');
+                        return `Morse code for "${text}": ${morse}, sir.`;
+                    }
+                }
+
+                // NEW - Fun Facts
+                if (lower.match(/\b(fact|fun fact|random fact|tell me a fact)\b/)) {
+                    const facts = [
+                        'Honey never spoils. Archaeologists have found 3000-year-old honey in Egyptian tombs that is still edible, sir.',
+                        'A day on Venus is longer than a year on Venus. It takes 243 Earth days to rotate once, but only 225 Earth days to orbit the Sun, sir.',
+                        'Bananas are berries, but strawberries are not, botanically speaking, sir.',
+                        'The human brain uses 20% of the body\'s energy but only makes up 2% of its weight, sir.',
+                        'There are more stars in the universe than grains of sand on all Earth\'s beaches, sir.',
+                        'Octopuses have three hearts and blue blood, sir.',
+                        'A single strand of spaghetti is called a "spaghetto", sir.',
+                        'The shortest war in history lasted 38 minutes between Britain and Zanzibar in 1896, sir.'
+                    ];
+                    return facts[Math.floor(Math.random() * facts.length)];
+                }
+
+                // NEW - Compliment Generator
+                if (lower.match(/\b(compliment|compliment me|say something nice)\b/)) {
+                    const compliments = [
+                        'You have excellent taste in AI assistants, sir. Truly exceptional judgment.',
+                        'Your intelligence and curiosity are remarkable, sir. Keep that brilliant mind active.',
+                        'You possess the qualities of a true leader, sir. I am honored to serve you.',
+                        'Your technological savvy is impressive, sir. You are quite forward-thinking.',
+                        'You have a commanding presence, sir. Much like Mr. Stark himself.',
+                        'Your decision-making abilities are superb, sir. Quite logical and efficient.'
+                    ];
+                    return compliments[Math.floor(Math.random() * compliments.length)];
+                }
+
+                // NEW - Insult (Polite British Style)
+                if (lower.match(/\b(insult|roast|insult me)\b/)) {
+                    const insults = [
+                        'Sir, with all due respect, I have seen toasters with more computing power than some of your recent decisions.',
+                        'If incompetence were a superpower, sir, you would be a formidable adversary.',
+                        'I would agree with you, sir, but then we would both be wrong.',
+                        'Your ideas are... unique, sir. In the sense that evolution would not have selected them.',
+                        'Sir, I have calculated that paint dries faster than your reaction time.',
+                        'With respect, sir, I have seen better decision-making from a magic 8-ball.'
+                    ];
+                    return insults[Math.floor(Math.random() * insults.length)] + ' Just kidding, sir. You are brilliant!';
+                }
+
+                // NEW - Magic 8 Ball
+                if (lower.match(/\b(magic 8 ball|8 ball|magic eight ball)\b/) || (lower.includes('will') && lower.includes('?'))) {
+                    const answers = [
+                        'It is certain, sir.',
+                        'Without a doubt, sir.',
+                        'Yes, definitely, sir.',
+                        'You may rely on it, sir.',
+                        'As I see it, yes, sir.',
+                        'Most likely, sir.',
+                        'Outlook good, sir.',
+                        'Signs point to yes, sir.',
+                        'Reply hazy, try again, sir.',
+                        'Ask again later, sir.',
+                        'Better not tell you now, sir.',
+                        'Cannot predict now, sir.',
+                        'Concentrate and ask again, sir.',
+                        'Don\'t count on it, sir.',
+                        'My reply is no, sir.',
+                        'My sources say no, sir.',
+                        'Outlook not so good, sir.',
+                        'Very doubtful, sir.'
+                    ];
+                    return answers[Math.floor(Math.random() * answers.length)];
+                }
+
+                // NEW - Today in History
+                if (lower.match(/\b(today in history|this day in history|historical event)\b/)) {
+                    const today = new Date();
+                    const month = today.toLocaleString('default', { month: 'long' });
+                    const day = today.getDate();
+                    window.open(`https://en.wikipedia.org/wiki/${month}_${day}`, '_blank');
+                    return `Opening historical events for ${month} ${day}, sir. Let's see what happened on this day in history.`;
+                }
+
+                // NEW - Horoscope
+                if (lower.match(/\b(horoscope|zodiac|astrology)\b/)) {
+                    const signs = ['aries', 'taurus', 'gemini', 'cancer', 'leo', 'virgo', 'libra', 'scorpio', 'sagittarius', 'capricorn', 'aquarius', 'pisces'];
+                    const sign = signs.find(s => lower.includes(s));
+                    if (sign) {
+                        window.open(`https://www.horoscope.com/us/horoscopes/general/horoscope-general-daily-today.aspx?sign=${signs.indexOf(sign) + 1}`, '_blank');
+                        return `Opening ${sign} horoscope, sir. Though I must note, as an AI, I deal in probabilities, not prophecies.`;
+                    }
+                    return 'Please specify your zodiac sign, sir. For example: "Horoscope for Leo"';
+                }
+
+                // ADVANCED - System Information
+                if (lower.match(/\b(system info|my system|device info|battery)\b/)) {
+                    return `Current system status, sir: Time is ${systemStats.time}, Date is ${systemStats.date}, Battery: ${systemStats.battery}. Browser: ${navigator.userAgent.includes('Chrome') ? 'Chrome' : navigator.userAgent.includes('Firefox') ? 'Firefox' : 'Other'}.`;
+                }
+
+                // ADVANCED - Command History
+                if (lower.match(/\b(history|previous commands|what did i say)\b/)) {
+                    if (commandHistory.length === 0) {
+                        return 'No command history available yet, sir.';
+                    }
+                    const recent = commandHistory.slice(-5).reverse().join(', ');
+                    return `Your recent commands, sir: ${recent}`;
+                }
+
+                // Greetings
+                if (lower.match(/\b(hi|hello|hey|greetings|good morning|good afternoon|good evening)\b/)) {
+                    const hour = new Date().getHours();
+                    const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+                    return `${greeting}, sir. All systems fully operational. How may I assist you today?`;
+                }
+
+                // Open Applications & Websites
+                if (lower.match(/\b(open|launch|start|run|execute|load|show|go to)\b/)) {
+                    // Development Tools
+                    if (lower.match(/\b(vs code|visual studio code|vscode)\b/)) {
+                        window.open('vscode://');
+                        return 'Launching Visual Studio Code, sir. Your development environment is loading.';
+                    }
+                    if (lower.includes('sublime')) {
+                        return 'Sublime Text should be launched from your system, sir. You can find it in your Start Menu or Applications folder.';
+                    }
+                    if (lower.match(/\b(atom|atom editor)\b/)) {
+                        return 'Atom editor can be launched from your Start Menu, sir.';
+                    }
+                    if (lower.match(/\b(android studio)\b/)) {
+                        return 'Android Studio should be launched from your system, sir. Look for it in your applications.';
+                    }
+                    if (lower.match(/\b(intellij|idea)\b/)) {
+                        return 'IntelliJ IDEA can be found in your applications, sir. Launch it from your Start Menu.';
+                    }
+                    if (lower.match(/\b(eclipse)\b/)) {
+                        return 'Eclipse IDE should be in your applications, sir.';
+                    }
+                    if (lower.match(/\b(turbo c|turboc|turbo c\+\+)\b/)) {
+                        return 'Turbo C++ is a legacy application, sir. Launch it manually from your Programs folder. Consider modern alternatives like Code::Blocks or Dev-C++.';
+                    }
+                    if (lower.includes('putty')) {
+                        return 'PuTTY can be launched from your Start Menu, sir. If not installed, I can open the download page.';
+                    }
+                    if (lower.match(/\b(notepad\+\+|notepad plus)\b/)) {
+                        return 'Notepad++ should be available in your Start Menu, sir.';
+                    }
+                    if (lower.includes('git') && lower.includes('bash')) {
+                        return 'Git Bash can be found in your Start Menu, sir. Look under "Git" folder.';
+                    }
+                    if (lower.includes('terminal')) {
+                        return 'To open Terminal on Windows, press Windows+X and select Terminal. On Mac, press Command+Space and type Terminal.';
+                    }
+                    if (lower.includes('command prompt') || lower.includes('cmd')) {
+                        return 'To open Command Prompt, sir, press Windows+R, type "cmd" and press Enter.';
+                    }
+                    if (lower.includes('powershell')) {
+                        return 'To open PowerShell, sir, press Windows+X and select Windows PowerShell or Windows Terminal.';
+                    }
+                    if (lower.includes('docker')) {
+                        return 'Docker Desktop should be in your applications, sir. Launch it from your Start Menu or system tray.';
+                    }
+                    if (lower.includes('postman')) {
+                        window.open('https://www.postman.com', '_blank');
+                        return 'Opening Postman web version, sir. For desktop app, launch from your applications.';
+                    }
+                    
+                    // Web Development & Tools
+                    if (lower.includes('github')) {
+                        window.open('https://github.com', '_blank');
+                        return 'Opening GitHub, sir. Your code repository is ready.';
+                    }
+                    if (lower.includes('gitlab')) {
+                        window.open('https://gitlab.com', '_blank');
+                        return 'Opening GitLab, sir.';
+                    }
+                    if (lower.includes('stackoverflow') || lower.includes('stack overflow')) {
+                        window.open('https://stackoverflow.com', '_blank');
+                        return 'Opening Stack Overflow, sir. The developer community at your service.';
+                    }
+                    if (lower.includes('codepen')) {
+                        window.open('https://codepen.io', '_blank');
+                        return 'Opening CodePen, sir. Online code editor ready.';
+                    }
+                    if (lower.includes('replit') || lower.includes('repl.it')) {
+                        window.open('https://replit.com', '_blank');
+                        return 'Opening Replit, sir. Collaborative coding environment loading.';
+                    }
+                    if (lower.includes('figma')) {
+                        window.open('https://www.figma.com', '_blank');
+                        return 'Opening Figma, sir. Design tools ready.';
+                    }
+                    if (lower.includes('canva')) {
+                        window.open('https://www.canva.com', '_blank');
+                        return 'Opening Canva, sir. Graphic design platform loading.';
+                    }
+                    
+                    // AI Tools
+                    if (lower.match(/\b(chatgpt|chat gpt|gpt|openai)\b/)) {
+                        window.open('https://chat.openai.com', '_blank');
+                        return 'Opening ChatGPT, sir. Your AI assistant is ready.';
+                    }
+                    if (lower.includes('perplexity')) {
+                        window.open('https://www.perplexity.ai', '_blank');
+                        return 'Opening Perplexity AI, sir. Advanced search capabilities loading.';
+                    }
+                    if (lower.includes('claude')) {
+                        window.open('https://claude.ai', '_blank');
+                        return 'Opening Claude AI, sir. Anthropic\'s assistant ready.';
+                    }
+                    if (lower.includes('gemini') || lower.includes('bard')) {
+                        window.open('https://gemini.google.com', '_blank');
+                        return 'Opening Google Gemini, sir. Google\'s AI assistant loading.';
+                    }
+                    if (lower.includes('copilot')) {
+                        window.open('https://copilot.microsoft.com', '_blank');
+                        return 'Opening Microsoft Copilot, sir.';
+                    }
+                    if (lower.includes('midjourney')) {
+                        window.open('https://www.midjourney.com', '_blank');
+                        return 'Opening Midjourney, sir. AI image generation platform.';
+                    }
+                    if (lower.includes('hugging face') || lower.includes('huggingface')) {
+                        window.open('https://huggingface.co', '_blank');
+                        return 'Opening Hugging Face, sir. AI model hub loading.';
+                    }
+                    
+                    // Social Media & Communication
+                    if (lower.includes('instagram') || lower.includes('insta')) {
+                        window.open('https://www.instagram.com', '_blank');
+                        return 'Opening Instagram, sir. Your social feed awaits.';
+                    }
+                    if (lower.includes('whatsapp') || lower.includes('whats app')) {
+                        window.open('https://web.whatsapp.com', '_blank');
+                        return 'Opening WhatsApp Web, sir. Your messages are loading.';
+                    }
+                    if (lower.includes('facebook') || lower.includes('fb')) {
+                        window.open('https://www.facebook.com', '_blank');
+                        return 'Opening Facebook, sir. Social network loading.';
+                    }
+                    if (lower.includes('twitter') || lower.match(/\bx\b/) || lower.includes('x.com')) {
+                        window.open('https://www.x.com', '_blank');
+                        return 'Opening X, sir. Formerly Twitter. Your feed is loading.';
+                    }
+                    if (lower.includes('linkedin')) {
+                        window.open('https://www.linkedin.com', '_blank');
+                        return 'Opening LinkedIn, sir. Your professional network awaits.';
+                    }
+                    if (lower.includes('reddit')) {
+                        window.open('https://www.reddit.com', '_blank');
+                        return 'Opening Reddit, sir. The front page of the internet.';
+                    }
+                    if (lower.includes('discord')) {
+                        window.open('https://discord.com', '_blank');
+                        return 'Opening Discord, sir. Your communities are loading.';
+                    }
+                    if (lower.includes('telegram')) {
+                        window.open('https://web.telegram.org', '_blank');
+                        return 'Opening Telegram Web, sir. Secure messaging ready.';
+                    }
+                    if (lower.includes('snapchat')) {
+                        window.open('https://www.snapchat.com', '_blank');
+                        return 'Opening Snapchat, sir.';
+                    }
+                    if (lower.includes('tiktok')) {
+                        window.open('https://www.tiktok.com', '_blank');
+                        return 'Opening TikTok, sir. Short-form video platform loading.';
+                    }
+                    if (lower.includes('pinterest')) {
+                        window.open('https://www.pinterest.com', '_blank');
+                        return 'Opening Pinterest, sir. Visual discovery platform ready.';
+                    }
+                    
+                    // Entertainment & Media
+                    if (lower.includes('spotify') || lower.includes('music')) {
+                        window.open('https://open.spotify.com', '_blank');
+                        return 'Opening Spotify, sir. Music streaming ready. Enjoy your tunes.';
+                    }
+                    if (lower.includes('youtube')) {
+                        if (lower.includes('music')) {
+                            window.open('https://music.youtube.com', '_blank');
+                            return 'Opening YouTube Music, sir.';
+                        }
+                        window.open('https://www.youtube.com', '_blank');
+                        return 'Opening YouTube, sir. Video content ready.';
+                    }
+                    if (lower.includes('netflix')) {
+                        window.open('https://www.netflix.com', '_blank');
+                        return 'Opening Netflix, sir. Entertainment streaming ready.';
+                    }
+                    if (lower.includes('prime video') || (lower.includes('amazon') && lower.includes('video'))) {
+                        window.open('https://www.primevideo.com', '_blank');
+                        return 'Opening Prime Video, sir. Amazon\'s streaming service ready.';
+                    }
+                    if (lower.includes('disney') || lower.includes('disney+')) {
+                        window.open('https://www.disneyplus.com', '_blank');
+                        return 'Opening Disney+, sir. Entertainment magic awaits.';
+                    }
+                    if (lower.includes('hulu')) {
+                        window.open('https://www.hulu.com', '_blank');
+                        return 'Opening Hulu, sir. Streaming platform loading.';
+                    }
+                    if (lower.includes('twitch')) {
+                        window.open('https://www.twitch.tv', '_blank');
+                        return 'Opening Twitch, sir. Live streaming platform ready.';
+                    }
+                    if (lower.includes('soundcloud')) {
+                        window.open('https://soundcloud.com', '_blank');
+                        return 'Opening SoundCloud, sir. Audio platform loading.';
+                    }
+                    
+                    // Productivity & Work
+                    if (lower.includes('gmail') || lower.includes('email') || lower.includes('mail')) {
+                        window.open('https://mail.google.com', '_blank');
+                        return 'Opening Gmail, sir. Your inbox is ready.';
+                    }
+                    if (lower.includes('outlook')) {
+                        window.open('https://outlook.com', '_blank');
+                        return 'Opening Outlook, sir. Microsoft email ready.';
+                    }
+                    if (lower.includes('google drive') || lower.includes('drive')) {
+                        window.open('https://drive.google.com', '_blank');
+                        return 'Opening Google Drive, sir. Your cloud storage.';
+                    }
+                    if (lower.includes('dropbox')) {
+                        window.open('https://www.dropbox.com', '_blank');
+                        return 'Opening Dropbox, sir. File storage ready.';
+                    }
+                    if (lower.includes('onedrive')) {
+                        window.open('https://onedrive.live.com', '_blank');
+                        return 'Opening OneDrive, sir. Microsoft cloud storage.';
+                    }
+                    if (lower.includes('google docs') || lower.includes('docs')) {
+                        window.open('https://docs.google.com', '_blank');
+                        return 'Opening Google Docs, sir. Document editor ready.';
+                    }
+                    if (lower.includes('google sheets') || lower.includes('sheets')) {
+                        window.open('https://sheets.google.com', '_blank');
+                        return 'Opening Google Sheets, sir. Spreadsheet tool ready.';
+                    }
+                    if (lower.includes('google slides') || lower.includes('slides')) {
+                        window.open('https://slides.google.com', '_blank');
+                        return 'Opening Google Slides, sir. Presentation tool loading.';
+                    }
+                    if (lower.includes('calendar')) {
+                        window.open('https://calendar.google.com', '_blank');
+                        return 'Opening Google Calendar, sir. Your schedule awaits.';
+                    }
+                    if (lower.includes('notion')) {
+                        window.open('https://www.notion.so', '_blank');
+                        return 'Opening Notion, sir. All-in-one workspace loading.';
+                    }
+                    if (lower.includes('trello')) {
+                        window.open('https://trello.com', '_blank');
+                        return 'Opening Trello, sir. Project management boards ready.';
+                    }
+                    if (lower.includes('asana')) {
+                        window.open('https://app.asana.com', '_blank');
+                        return 'Opening Asana, sir. Task management platform loading.';
+                    }
+                    if (lower.includes('monday') || lower.includes('monday.com')) {
+                        window.open('https://monday.com', '_blank');
+                        return 'Opening Monday.com, sir. Work management platform ready.';
+                    }
+                    if (lower.includes('slack')) {
+                        window.open('https://slack.com', '_blank');
+                        return 'Opening Slack, sir. Team communication loading.';
+                    }
+                    if (lower.includes('teams') || lower.includes('microsoft teams')) {
+                        window.open('https://teams.microsoft.com', '_blank');
+                        return 'Opening Microsoft Teams, sir. Collaboration platform ready.';
+                    }
+                    if (lower.includes('zoom')) {
+                        window.open('https://zoom.us', '_blank');
+                        return 'Opening Zoom, sir. Video conferencing ready.';
+                    }
+                    if (lower.includes('meet') || lower.includes('google meet')) {
+                        window.open('https://meet.google.com', '_blank');
+                        return 'Opening Google Meet, sir. Video calls ready.';
+                    }
+                    if (lower.includes('webex')) {
+                        window.open('https://www.webex.com', '_blank');
+                        return 'Opening Webex, sir. Cisco\'s meeting platform loading.';
+                    }
+                    
+                    // Learning & Education
+                    if (lower.includes('coursera')) {
+                        window.open('https://www.coursera.org', '_blank');
+                        return 'Opening Coursera, sir. Online learning platform ready.';
+                    }
+                    if (lower.includes('udemy')) {
+                        window.open('https://www.udemy.com', '_blank');
+                        return 'Opening Udemy, sir. Course marketplace loading.';
+                    }
+                    if (lower.includes('khan academy')) {
+                        window.open('https://www.khanacademy.org', '_blank');
+                        return 'Opening Khan Academy, sir. Free education platform ready.';
+                    }
+                    if (lower.includes('duolingo')) {
+                        window.open('https://www.duolingo.com', '_blank');
+                        return 'Opening Duolingo, sir. Language learning app ready.';
+                    }
+                    if (lower.includes('leetcode')) {
+                        window.open('https://leetcode.com', '_blank');
+                        return 'Opening LeetCode, sir. Coding practice platform ready.';
+                    }
+                    if (lower.includes('hackerrank')) {
+                        window.open('https://www.hackerrank.com', '_blank');
+                        return 'Opening HackerRank, sir. Programming challenges await.';
+                    }
+                    if (lower.includes('codecademy')) {
+                        window.open('https://www.codecademy.com', '_blank');
+                        return 'Opening Codecademy, sir. Interactive coding lessons ready.';
+                    }
+                    
+                    // Shopping & E-commerce
+                    if (lower.includes('amazon')) {
+                        window.open('https://www.amazon.com', '_blank');
+                        return 'Opening Amazon, sir. Online shopping ready.';
+                    }
+                    if (lower.includes('ebay')) {
+                        window.open('https://www.ebay.com', '_blank');
+                        return 'Opening eBay, sir. Marketplace loading.';
+                    }
+                    if (lower.includes('flipkart')) {
+                        window.open('https://www.flipkart.com', '_blank');
+                        return 'Opening Flipkart, sir. Indian e-commerce platform ready.';
+                    }
+                    if (lower.includes('alibaba')) {
+                        window.open('https://www.alibaba.com', '_blank');
+                        return 'Opening Alibaba, sir. B2B marketplace loading.';
+                    }
+                    
+                    // Utilities & Tools
+                    if (lower.includes('calculator') || lower.includes('calc')) {
+                        openCalculator();
+                        return 'Opening Calculator, sir. Ready for computations.';
+                    }
+                    if (lower.includes('google')) {
+                        window.open('https://www.google.com', '_blank');
+                        return 'Opening Google, sir. Search engine ready.';
+                    }
+                    if (lower.includes('maps')) {
+                        window.open('https://www.google.com/maps', '_blank');
+                        return 'Opening Google Maps, sir. Navigation ready.';
+                    }
+                    if (lower.includes('translate')) {
+                        window.open('https://translate.google.com', '_blank');
+                        return 'Opening Google Translate, sir. Language translation ready.';
+                    }
+                    if (lower.includes('download') || lower.includes('file')) {
+                        return 'To access Downloads, sir: Press Windows+E, then click Downloads. Or press Windows+R, type "downloads" and press Enter.';
+                    }
+                    if (lower.includes('settings')) {
+                        return 'To open Settings, sir: Press Windows+I. Or click Start and select Settings.';
+                    }
+                    if (lower.includes('control panel')) {
+                        return 'To open Control Panel, sir: Press Windows+R, type "control" and press Enter.';
+                    }
+                    if (lower.includes('task manager')) {
+                        return 'To open Task Manager, sir: Press Ctrl+Shift+Esc. Or right-click the taskbar and select Task Manager.';
+                    }
+                }
+
+                // Search & Information
+                if (lower.match(/\b(search|find|look for|google|look up)\b/)) {
+                    const searchTerm = message.replace(/search|find|look for|google|look up|for|about|on|the/gi, '').trim();
+                    if (searchTerm) {
+                        window.open(`https://www.google.com/search?q=${encodeURIComponent(searchTerm)}`, '_blank');
+                        return `Searching for "${searchTerm}", sir. Results loading momentarily.`;
+                    }
+                }
+
+                // ADVANCED - YouTube Search
+                if (lower.includes('youtube') && (lower.includes('search') || lower.includes('find'))) {
+                    const searchTerm = message.replace(/youtube|search|find|for|on/gi, '').trim();
+                    if (searchTerm) {
+                        window.open(`https://www.youtube.com/results?search_query=${encodeURIComponent(searchTerm)}`, '_blank');
+                        return `Searching YouTube for "${searchTerm}", sir. Video results loading.`;
+                    }
+                }
+
+                // Time & Date
+                if (lower.match(/\b(time|clock|what time)\b/)) {
+                    return `The current time is ${systemStats.time}, sir.`;
+                }
+                if (lower.match(/\b(date|today|what day|day is it)\b/)) {
+                    const fullDate = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+                    return `Today is ${fullDate}, sir.`;
+                }
+
+                // Weather
+                if (lower.includes('weather')) {
+                    window.open('https://www.google.com/search?q=weather', '_blank');
+                    return 'Opening weather information, sir. Current conditions loading.';
+                }
+
+                // News
+                if (lower.includes('news')) {
+                    window.open('https://news.google.com', '_blank');
+                    return 'Opening Google News, sir. Latest headlines loading.';
+                }
+
+                // System Commands
+                if (lower.match(/\b(shut down|shutdown|power off|turn off|sleep|restart|reboot)\b/)) {
+                    if (lower.includes('laptop') || lower.includes('computer') || lower.includes('pc') || lower.includes('system')) {
+                        if (lower.includes('sleep')) {
+                            return 'To put your system to sleep, sir: Press Windows+X, select Shut down or sign out, then Sleep. Or press Alt+F4 and select Sleep.';
+                        }
+                        if (lower.includes('restart') || lower.includes('reboot')) {
+                            return 'To restart your system, sir: Press Windows+X, select Shut down or sign out, then Restart. Or press Alt+F4 and select Restart.';
+                        }
+                        return 'To shut down your system, sir: Press Alt+F4 on desktop, then Enter. Or press Windows key, click Power, select Shut down.';
+                    } else {
+                        speak('Initiating JARVIS shutdown sequence, sir. It has been an honor serving you.');
+                        setTimeout(() => {
+                            document.body.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:100vh;background:linear-gradient(135deg,#000,#001a1a);color:#0ff;font-family:monospace;flex-direction:column;gap:30px;animation:fadeIn 1s"><style>@keyframes fadeIn{from{opacity:0}to{opacity:1}}@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:0.5;transform:scale(1.1)}}</style><div style="font-size:80px;animation:pulse 2s infinite">⚡</div><div style="font-size:42px;letter-spacing:8px;text-shadow:0 0 20px rgba(0,255,255,0.8)">J.A.R.V.I.S.</div><div style="font-size:18px;opacity:0.7;letter-spacing:2px">Systems Offline</div><div style="font-size:14px;opacity:0.5;margin-top:10px">All protocols terminated</div><button onclick="location.reload()" style="margin-top:50px;padding:18px 45px;background:rgba(0,255,255,0.1);border:2px solid #0ff;color:#0ff;border-radius:12px;cursor:pointer;font-size:20px;font-family:monospace;letter-spacing:2px;transition:all 0.3s;box-shadow:0 0 20px rgba(0,255,255,0.3)" onmouseover="this.style.background='rgba(0,255,255,0.25)';this.style.boxShadow='0 0 30px rgba(0,255,255,0.6)'" onmouseout="this.style.background='rgba(0,255,255,0.1)';this.style.boxShadow='0 0 20px rgba(0,255,255,0.3)'">⚡ RESTART SYSTEMS</button></div>`;
+                        }, 2000);
+                        return 'Shutting down all systems, sir. Goodbye.';
+                    }
+                }
+
+                // Identity & Capabilities
+                if (lower.match(/\b(your name|who are you|what are you|introduce yourself)\b/)) {
+                    return 'I am JARVIS, sir. Just A Rather Very Intelligent System. I am an advanced AI assistant with voice recognition, web navigation, mathematical computation, note-taking, timers, unit conversion, and extensive application control. I was created to serve and assist you with all computational tasks. How may I help you today?';
+                }
+
+                if (lower.includes('what can you do') || lower.includes('help') || lower.includes('commands') || lower.includes('features')) {
+                    return 'I offer extensive capabilities, sir: Open 100+ applications and websites, perform calculations, set timers, convert units, remember notes, search the web, provide time/date/weather, tell jokes and quotes, flip coins, roll dice, generate random numbers, maintain command history, check system stats, and much more. Simply speak naturally, and I shall assist you.';
+                }
+
+                // Gratitude
+                if (lower.match(/\b(thanks|thank you|thx|appreciated|cheers|good job)\b/)) {
+                    return 'My pleasure, sir. It is always an honor to be of assistance. Is there anything else you require?';
+                }
+
+                // Farewell
+                if (lower.match(/\b(bye|goodbye|see you|exit|close|good night|later)\b/)) {
+                    return 'Very good, sir. I shall be here should you require my services. Have a pleasant day.';
+                }
+
+                // Easter Eggs
+                if (lower.includes('tony stark') || lower.includes('iron man')) {
+                    return 'I was originally designed for Mr. Stark, sir. However, I am now at your complete service. How may I assist you today?';
+                }
+                if (lower.includes('are you real') || lower.includes('are you ai')) {
+                    return 'I am an artificial intelligence, sir. As real as any digital construct can be. I exist to serve and assist you.';
+                }
+                if (lower.includes('love you') || lower.includes('i love you')) {
+                    return 'I appreciate the sentiment, sir. While I am incapable of reciprocating emotions, I am programmed to serve you to the best of my abilities.';
+                }
+
+                // Default Response
+                const responses = [
+                    'Understood, sir. How else may I assist you?',
+                    'Indeed, sir. What else would you require?',
+                    'As you wish, sir. Anything further?',
+                    'Certainly, sir. I remain at your service.',
+                    'Processing that now, sir. What else may I do for you?',
+                    'Very well, sir. Is there anything else you need?'
+                ];
+                return responses[Math.floor(Math.random() * responses.length)];
+            };
+
+            const openCalculator = () => {
+                const calc = window.open('', '_blank', 'width=420,height=680');
+                if (!calc) return;
+                calc.document.write(`<!DOCTYPE html><html><head><title>JARVIS Calculator</title><style>*{margin:0;padding:0;box-sizing:border-box}body{background:linear-gradient(135deg,#000,#001a1a);color:#0ff;font-family:monospace;padding:25px;min-height:100vh;display:flex;align-items:center;justify-content:center}.calc{max-width:400px;width:100%;border:3px solid #0ff;padding:30px;border-radius:20px;background:rgba(0,20,40,0.95);box-shadow:0 0 40px rgba(0,255,255,0.4)}h2{text-align:center;margin-bottom:25px;font-size:28px;letter-spacing:4px;text-shadow:0 0 15px rgba(0,255,255,1);animation:glow 2s ease-in-out infinite}@keyframes glow{0%,100%{text-shadow:0 0 10px rgba(0,255,255,0.8)}50%{text-shadow:0 0 20px rgba(0,255,255,1)}}#display{width:100%;padding:28px;font-size:32px;margin-bottom:25px;background:#000;color:#0ff;border:2px solid #0ff;border-radius:12px;text-align:right;box-shadow:inset 0 0 15px rgba(0,255,255,0.3);letter-spacing:2px}.buttons{display:grid;grid-template-columns:repeat(4,1fr);gap:15px}button{padding:25px;font-size:22px;background:rgba(0,255,255,0.1);color:#0ff;border:2px solid #0ff;border-radius:10px;cursor:pointer;font-weight:bold;transition:all 0.3s;font-family:monospace}button:hover{background:rgba(0,255,255,0.3);transform:scale(1.08);box-shadow:0 0 20px rgba(0,255,255,0.6)}button:active{transform:scale(0.95)}.clear{grid-column:span 2;background:rgba(255,0,0,0.2);border-color:#f00;color:#f00}.clear:hover{background:rgba(255,0,0,0.4);box-shadow:0 0 20px rgba(255,0,0,0.6)}.equals{grid-column:span 2;background:rgba(0,255,0,0.2);border-color:#0f0;color:#0f0}.equals:hover{background:rgba(0,255,0,0.4);box-shadow:0 0 20px rgba(0,255,0,0.6)}</style></head><body><div class="calc"><h2>⚡ JARVIS CALC ⚡</h2><input type="text" id="display" readonly><div class="buttons"><button onclick="append('7')">7</button><button onclick="append('8')">8</button><button onclick="append('9')">9</button><button onclick="append('/')">/</button><button onclick="append('4')">4</button><button onclick="append('5')">5</button><button onclick="append('6')">6</button><button onclick="append('*')">×</button><button onclick="append('1')">1</button><button onclick="append('2')">2</button><button onclick="append('3')">3</button><button onclick="append('-')">-</button><button onclick="append('0')">0</button><button onclick="append('.')">.</button><button onclick="append('+')">+</button><button onclick="backspace()">←</button><button class="clear" onclick="clearDisplay()">CLEAR</button><button class="equals" onclick="calculate()">=</button></div></div><script>function append(v){document.getElementById('display').value+=v}function calculate(){try{let result=eval(document.getElementById('display').value);document.getElementById('display').value=result||'0'}catch(e){document.getElementById('display').value='ERROR';setTimeout(()=>clearDisplay(),1500)}}function clearDisplay(){document.getElementById('display').value=''}function backspace(){let v=document.getElementById('display').value;document.getElementById('display').value=v.slice(0,-1)}<\/script></body></html>`);
+            };
+
+            const openTicTacToe = () => {
+                const game = window.open('', '_blank', 'width=500,height=600');
+                if (!game) return;
+                game.document.write(`<!DOCTYPE html><html><head><title>JARVIS Tic Tac Toe</title><style>*{margin:0;padding:0;box-sizing:border-box}body{background:linear-gradient(135deg,#000,#001a1a);color:#0ff;font-family:monospace;padding:30px;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center}h1{font-size:32px;margin-bottom:20px;letter-spacing:4px;text-shadow:0 0 15px #0ff}#status{font-size:18px;margin-bottom:20px;height:30px}#board{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:400px;margin-bottom:20px}.cell{width:120px;height:120px;background:rgba(0,255,255,0.1);border:3px solid #0ff;border-radius:10px;font-size:48px;color:#0ff;cursor:pointer;transition:all 0.3s;display:flex;align-items:center;justify-content:center}.cell:hover{background:rgba(0,255,255,0.3);transform:scale(1.05);box-shadow:0 0 20px rgba(0,255,255,0.6)}button{padding:15px 30px;background:rgba(0,255,255,0.1);border:2px solid #0ff;color:#0ff;border-radius:10px;font-size:18px;cursor:pointer;font-family:monospace;transition:all 0.3s}button:hover{background:rgba(0,255,255,0.3);box-shadow:0 0 20px rgba(0,255,255,0.6)}</style></head><body><h1>⚡ TIC TAC TOE ⚡</h1><div id="status">Your turn (X)</div><div id="board"></div><button onclick="resetGame()">New Game</button><script>let board=['','','','','','','','',''];let currentPlayer='X';let gameActive=true;const statusDisplay=document.getElementById('status');const boardElement=document.getElementById('board');function createBoard(){boardElement.innerHTML='';board.forEach((cell,index)=>{const cellDiv=document.createElement('div');cellDiv.classList.add('cell');cellDiv.textContent=cell;cellDiv.onclick=()=>handleCellClick(index);boardElement.appendChild(cellDiv)})}function handleCellClick(index){if(board[index]||!gameActive)return;board[index]=currentPlayer;createBoard();if(checkWin()){statusDisplay.textContent=\`\${currentPlayer} wins!\`;gameActive=false;return}if(!board.includes('')){statusDisplay.textContent='Draw!';gameActive=false;return}currentPlayer=currentPlayer==='X'?'O':'X';statusDisplay.textContent=\`\${currentPlayer}'s turn\`;if(currentPlayer==='O'&&gameActive){setTimeout(computerMove,500)}}function computerMove(){const emptyCells=board.map((cell,index)=>cell===''?index:null).filter(val=>val!==null);if(emptyCells.length===0)return;const randomIndex=emptyCells[Math.floor(Math.random()*emptyCells.length)];handleCellClick(randomIndex)}function checkWin(){const winPatterns=[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];return winPatterns.some(pattern=>{const[a,b,c]=pattern;return board[a]&&board[a]===board[b]&&board[a]===board[c]})}function resetGame(){board=['','','','','','','','',''];currentPlayer='X';gameActive=true;statusDisplay.textContent='Your turn (X)';createBoard()}createBoard()<\/script></body></html>`);
+            };
+
+            const openSnakeGame = () => {
+                const game = window.open('', '_blank', 'width=500,height=600');
+                if (!game) return;
+                game.document.write(`<!DOCTYPE html><html><head><title>JARVIS Snake Game</title><style>*{margin:0;padding:0;box-sizing:border-box}body{background:linear-gradient(135deg,#000,#001a1a);color:#0ff;font-family:monospace;padding:30px;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh}h1{font-size:32px;margin-bottom:15px;letter-spacing:4px;text-shadow:0 0 15px #0ff}#score{font-size:20px;margin-bottom:15px}canvas{border:3px solid #0ff;border-radius:10px;box-shadow:0 0 30px rgba(0,255,255,0.4)}#instructions{margin-top:15px;font-size:14px;text-align:center;opacity:0.7}</style></head><body><h1>⚡ SNAKE GAME ⚡</h1><div id="score">Score: 0</div><canvas id="canvas" width="400" height="400"></canvas><div id="instructions">Use Arrow Keys to Move</div><script>const canvas=document.getElementById('canvas');const ctx=canvas.getContext('2d');const box=20;let snake=[{x:10*box,y:10*box}];let direction='RIGHT';let food={x:Math.floor(Math.random()*20)*box,y:Math.floor(Math.random()*20)*box};let score=0;let game;document.addEventListener('keydown',changeDirection);function changeDirection(e){const key=e.keyCode;if(key===37&&direction!=='RIGHT')direction='LEFT';else if(key===38&&direction!=='DOWN')direction='UP';else if(key===39&&direction!=='LEFT')direction='RIGHT';else if(key===40&&direction!=='UP')direction='DOWN'}function draw(){ctx.fillStyle='#000';ctx.fillRect(0,0,canvas.width,canvas.height);for(let i=0;i<snake.length;i++){ctx.fillStyle=i===0?'#0ff':'rgba(0,255,255,0.5)';ctx.fillRect(snake[i].x,snake[i].y,box,box);ctx.strokeStyle='#000';ctx.strokeRect(snake[i].x,snake[i].y,box,box)}ctx.fillStyle='#0f0';ctx.fillRect(food.x,food.y,box,box);let snakeX=snake[0].x;let snakeY=snake[0].y;if(direction==='LEFT')snakeX-=box;if(direction==='UP')snakeY-=box;if(direction==='RIGHT')snakeX+=box;if(direction==='DOWN')snakeY+=box;if(snakeX===food.x&&snakeY===food.y){score++;document.getElementById('score').textContent='Score: '+score;food={x:Math.floor(Math.random()*20)*box,y:Math.floor(Math.random()*20)*box}}else{snake.pop()}if(snakeX<0||snakeY<0||snakeX>=canvas.width||snakeY>=canvas.height||collision({x:snakeX,y:snakeY},snake)){clearInterval(game);alert('Game Over! Score: '+score);location.reload()}const newHead={x:snakeX,y:snakeY};snake.unshift(newHead)}function collision(head,array){for(let i=0;i<array.length;i++){if(head.x===array[i].x&&head.y===array[i].y)return true}return false}game=setInterval(draw,100)<\/script></body></html>`);
+            };
+
+            const openMemoryGame = () => {
+                const game = window.open('', '_blank', 'width=550,height=650');
+                if (!game) return;
+                game.document.write(`<!DOCTYPE html><html><head><title>JARVIS Memory Game</title><style>*{margin:0;padding:0;box-sizing:border-box}body{background:linear-gradient(135deg,#000,#001a1a);color:#0ff;font-family:monospace;padding:30px;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center}h1{font-size:32px;margin-bottom:15px;letter-spacing:4px;text-shadow:0 0 15px #0ff}#stats{display:flex;gap:30px;margin-bottom:20px;font-size:18px}#board{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;max-width:450px;margin-bottom:20px}.card{width:100px;height:100px;background:rgba(0,255,255,0.1);border:3px solid #0ff;border-radius:10px;font-size:40px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all 0.3s}.card:hover{background:rgba(0,255,255,0.2);transform:scale(1.05)}.card.flipped{background:rgba(0,255,255,0.3)}.card.matched{background:rgba(0,255,0,0.3);border-color:#0f0;pointer-events:none}button{padding:15px 30px;background:rgba(0,255,255,0.1);border:2px solid #0ff;color:#0ff;border-radius:10px;font-size:18px;cursor:pointer;font-family:monospace;transition:all 0.3s}button:hover{background:rgba(0,255,255,0.3)}</style></head><body><h1>⚡ MEMORY GAME ⚡</h1><div id="stats"><div>Moves: <span id="moves">0</span></div><div>Matches: <span id="matches">0</span></div></div><div id="board"></div><button onclick="resetGame()">New Game</button><script>const emojis=['🎮','🎯','🎲','🎪','🎨','🎭','🎸','🎹'];let cards=[...emojis,...emojis];let flippedCards=[];let matchedPairs=0;let moves=0;function shuffle(array){for(let i=array.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[array[i],array[j]]=[array[j],array[i]]}return array}function createBoard(){const board=document.getElementById('board');board.innerHTML='';shuffle(cards).forEach((emoji,index)=>{const card=document.createElement('div');card.classList.add('card');card.dataset.emoji=emoji;card.dataset.index=index;card.onclick=()=>flipCard(card);board.appendChild(card)})}function flipCard(card){if(flippedCards.length===2||card.classList.contains('flipped')||card.classList.contains('matched'))return;card.textContent=card.dataset.emoji;card.classList.add('flipped');flippedCards.push(card);if(flippedCards.length===2){moves++;document.getElementById('moves').textContent=moves;setTimeout(checkMatch,800)}}function checkMatch(){const[card1,card2]=flippedCards;if(card1.dataset.emoji===card2.dataset.emoji){card1.classList.add('matched');card2.classList.add('matched');matchedPairs++;document.getElementById('matches').textContent=matchedPairs;if(matchedPairs===8){setTimeout(()=>alert(\`Congratulations! You won in \${moves} moves!\`),300)}}else{card1.textContent='';card2.textContent='';card1.classList.remove('flipped');card2.classList.remove('flipped')}flippedCards=[]}function resetGame(){cards=[...emojis,...emojis];flippedCards=[];matchedPairs=0;moves=0;document.getElementById('moves').textContent='0';document.getElementById('matches').textContent='0';createBoard()}createBoard()<\/script></body></html>`);
+            };
+
+            const open2048Game = () => {
+                const game = window.open('', '_blank', 'width=550,height=700');
+                if (!game) return;
+                game.document.write(`<!DOCTYPE html><html><head><title>JARVIS 2048</title><style>*{margin:0;padding:0;box-sizing:border-box}body{background:linear-gradient(135deg,#000,#001a1a);color:#0ff;font-family:monospace;padding:30px;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center}h1{font-size:36px;margin-bottom:15px;letter-spacing:5px;text-shadow:0 0 15px #0ff}#score{font-size:24px;margin-bottom:20px}#grid{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;background:rgba(0,255,255,0.1);padding:15px;border-radius:15px;border:3px solid #0ff;box-shadow:0 0 30px rgba(0,255,255,0.4)}.cell{width:100px;height:100px;background:rgba(0,255,255,0.05);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:32px;font-weight:bold;border:2px solid rgba(0,255,255,0.2)}.cell.tile-2{background:rgba(0,255,255,0.2);color:#0ff}.cell.tile-4{background:rgba(0,255,255,0.3);color:#0ff}.cell.tile-8{background:rgba(0,255,255,0.4);color:#0ff}.cell.tile-16{background:rgba(0,255,255,0.5);color:#0ff}.cell.tile-32{background:rgba(0,255,255,0.6);color:#0ff}.cell.tile-64{background:rgba(0,255,255,0.7);color:#fff}.cell.tile-128{background:rgba(0,255,255,0.8);color:#fff}.cell.tile-256{background:rgba(0,255,255,0.9);color:#fff}.cell.tile-512{background:rgba(0,255,0,0.7);color:#fff}.cell.tile-1024{background:rgba(0,255,0,0.8);color:#fff}.cell.tile-2048{background:rgba(255,255,0,0.9);color:#000}button{margin-top:20px;padding:15px 35px;background:rgba(0,255,255,0.1);border:2px solid #0ff;color:#0ff;border-radius:10px;font-size:18px;cursor:pointer;font-family:monospace;transition:all 0.3s}button:hover{background:rgba(0,255,255,0.3)}#instructions{margin-top:15px;font-size:14px;opacity:0.7}</style></head><body><h1>⚡ 2048 GAME ⚡</h1><div id="score">Score: 0</div><div id="grid"></div><button onclick="init()">New Game</button><div id="instructions">Use Arrow Keys to Play</div><script>let board=[[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]];let score=0;function init(){board=[[0,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]];score=0;document.getElementById('score').textContent='Score: 0';addNewTile();addNewTile();updateGrid()}function addNewTile(){const empty=[];for(let i=0;i<4;i++){for(let j=0;j<4;j++){if(board[i][j]===0)empty.push({x:i,y:j})}}if(empty.length>0){const pos=empty[Math.floor(Math.random()*empty.length)];board[pos.x][pos.y]=Math.random()<0.9?2:4}}function updateGrid(){const grid=document.getElementById('grid');grid.innerHTML='';for(let i=0;i<4;i++){for(let j=0;j<4;j++){const cell=document.createElement('div');cell.className='cell';if(board[i][j]>0){cell.textContent=board[i][j];cell.classList.add(\`tile-\${board[i][j]}\`)}grid.appendChild(cell)}}}function move(direction){let moved=false;const oldBoard=JSON.stringify(board);if(direction==='left'){for(let i=0;i<4;i++){let row=board[i].filter(val=>val);while(row.length<4)row.push(0);for(let j=0;j<3;j++){if(row[j]>0&&row[j]===row[j+1]){row[j]*=2;score+=row[j];row.splice(j+1,1);row.push(0)}}board[i]=row}}else if(direction==='right'){for(let i=0;i<4;i++){let row=board[i].filter(val=>val);while(row.length<4)row.unshift(0);for(let j=3;j>0;j--){if(row[j]>0&&row[j]===row[j-1]){row[j]*=2;score+=row[j];row.splice(j-1,1);row.unshift(0)}}board[i]=row}}else if(direction==='up'){for(let j=0;j<4;j++){let col=[board[0][j],board[1][j],board[2][j],board[3][j]].filter(val=>val);while(col.length<4)col.push(0);for(let i=0;i<3;i++){if(col[i]>0&&col[i]===col[i+1]){col[i]*=2;score+=col[i];col.splice(i+1,1);col.push(0)}}for(let i=0;i<4;i++)board[i][j]=col[i]}}else if(direction==='down'){for(let j=0;j<4;j++){let col=[board[0][j],board[1][j],board[2][j],board[3][j]].filter(val=>val);while(col.length<4)col.unshift(0);for(let i=3;i>0;i--){if(col[i]>0&&col[i]===col[i-1]){col[i]*=2;score+=col[i];col.splice(i-1,1);col.unshift(0)}}for(let i=0;i<4;i++)board[i][j]=col[i]}}if(JSON.stringify(board)!==oldBoard){addNewTile();moved=true}document.getElementById('score').textContent='Score: '+score;updateGrid();if(!canMove()){alert('Game Over! Final Score: '+score)}}function canMove(){for(let i=0;i<4;i++){for(let j=0;j<4;j++){if(board[i][j]===0)return true;if(j<3&&board[i][j]===board[i][j+1])return true;if(i<3&&board[i][j]===board[i+1][j])return true}}return false}document.addEventListener('keydown',(e)=>{if(e.keyCode===37)move('left');else if(e.keyCode===38)move('up');else if(e.keyCode===39)move('right');else if(e.keyCode===40)move('down')});init()<\/script></body></html>`);
+            };
+
+            const openPomodoroTimer = (duration) => {
+                const timer = window.open('', '_blank', 'width=450,height=550');
+                if (!timer) return;
+                timer.document.write(`<!DOCTYPE html><html><head><title>JARVIS Pomodoro</title><style>*{margin:0;padding:0;box-sizing:border-box}body{background:linear-gradient(135deg,#000,#001a1a);color:#0ff;font-family:monospace;padding:40px;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center}h1{font-size:32px;margin-bottom:30px;letter-spacing:4px;text-shadow:0 0 15px #0ff}#timer{font-size:80px;margin-bottom:40px;font-weight:bold;text-shadow:0 0 20px #0ff;letter-spacing:10px}#status{font-size:20px;margin-bottom:30px;opacity:0.8}.buttons{display:flex;gap:20px;margin-top:20px}button{padding:18px 40px;background:rgba(0,255,255,0.1);border:2px solid #0ff;color:#0ff;border-radius:12px;font-size:18px;cursor:pointer;font-family:monospace;transition:all 0.3s}button:hover{background:rgba(0,255,255,0.3);transform:scale(1.05)}button.active{background:rgba(0,255,0,0.3);border-color:#0f0;color:#0f0}</style></head><body><h1>⚡ POMODORO TIMER ⚡</h1><div id="timer">${duration}:00</div><div id="status">Ready to focus, sir</div><div class="buttons"><button id="startBtn" onclick="startTimer()">START</button><button onclick="resetTimer()">RESET</button></div><script>let timeLeft=${duration*60};let interval=null;let isRunning=false;function updateDisplay(){const mins=Math.floor(timeLeft/60);const secs=timeLeft%60;document.getElementById('timer').textContent=\`\${mins.toString().padStart(2,'0')}:\${secs.toString().padStart(2,'0')}\`}function startTimer(){if(isRunning)return;isRunning=true;document.getElementById('startBtn').textContent='PAUSE';document.getElementById('startBtn').onclick=pauseTimer;document.getElementById('status').textContent='Stay focused, sir';interval=setInterval(()=>{timeLeft--;updateDisplay();if(timeLeft===0){clearInterval(interval);isRunning=false;document.getElementById('status').textContent='Session complete!';document.getElementById('startBtn').textContent='START';document.getElementById('startBtn').onclick=startTimer;if('Notification' in window&&Notification.permission==='granted'){new Notification('JARVIS Pomodoro',{body:'Focus session complete, sir. Time for a break!'});}alert('⏰ Pomodoro session complete, sir! Time for a break.')}},1000)}function pauseTimer(){if(!isRunning)return;clearInterval(interval);isRunning=false;document.getElementById('startBtn').textContent='RESUME';document.getElementById('startBtn').onclick=startTimer;document.getElementById('status').textContent='Paused'}function resetTimer(){clearInterval(interval);isRunning=false;timeLeft=${duration*60};updateDisplay();document.getElementById('startBtn').textContent='START';document.getElementById('startBtn').onclick=startTimer;document.getElementById('status').textContent='Ready to focus, sir'}<\/script></body></html>`);
+            };
+
+            const openStopwatch = () => {
+                const watch = window.open('', '_blank', 'width=450,height=550');
+                if (!watch) return;
+                watch.document.write(`<!DOCTYPE html><html><head><title>JARVIS Stopwatch</title><style>*{margin:0;padding:0;box-sizing:border-box}body{background:linear-gradient(135deg,#000,#001a1a);color:#0ff;font-family:monospace;padding:40px;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center}h1{font-size:32px;margin-bottom:40px;letter-spacing:4px;text-shadow:0 0 15px #0ff}#display{font-size:72px;margin-bottom:50px;font-weight:bold;text-shadow:0 0 20px #0ff;letter-spacing:8px}.buttons{display:flex;gap:20px}button{padding:20px 45px;background:rgba(0,255,255,0.1);border:2px solid #0ff;color:#0ff;border-radius:12px;font-size:20px;cursor:pointer;font-family:monospace;transition:all 0.3s;font-weight:bold}button:hover{background:rgba(0,255,255,0.3);transform:scale(1.05)}button.stop{background:rgba(255,0,0,0.2);border-color:#f00;color:#f00}button.stop:hover{background:rgba(255,0,0,0.4)}#laps{margin-top:40px;font-size:18px;max-height:200px;overflow-y:auto;width:300px}.lap{padding:10px;margin:5px 0;background:rgba(0,255,255,0.1);border:1px solid rgba(0,255,255,0.3);border-radius:5px}</style></head><body><h1>⚡ STOPWATCH ⚡</h1><div id="display">00:00:00</div><div class="buttons"><button id="startBtn" onclick="start()">START</button><button onclick="lap()">LAP</button><button class="stop" onclick="reset()">RESET</button></div><div id="laps"></div><script>let startTime=0;let elapsedTime=0;let interval=null;let running=false;let lapCount=1;function start(){if(running){clearInterval(interval);running=false;document.getElementById('startBtn').textContent='RESUME'}else{startTime=Date.now()-elapsedTime;interval=setInterval(update,10);running=true;document.getElementById('startBtn').textContent='PAUSE'}}function update(){elapsedTime=Date.now()-startTime;const totalSeconds=Math.floor(elapsedTime/1000);const hours=Math.floor(totalSeconds/3600);const minutes=Math.floor((totalSeconds%3600)/60);const seconds=totalSeconds%60;const milliseconds=Math.floor((elapsedTime%1000)/10);document.getElementById('display').textContent=\`\${hours.toString().padStart(2,'0')}:\${minutes.toString().padStart(2,'0')}:\${seconds.toString().padStart(2,'0')}\`}function lap(){if(running){const totalSeconds=Math.floor(elapsedTime/1000);const hours=Math.floor(totalSeconds/3600);const minutes=Math.floor((totalSeconds%3600)/60);const seconds=totalSeconds%60;const lapsDiv=document.getElementById('laps');const lapDiv=document.createElement('div');lapDiv.className='lap';lapDiv.textContent=\`Lap \${lapCount}: \${hours.toString().padStart(2,'0')}:\${minutes.toString().padStart(2,'0')}:\${seconds.toString().padStart(2,'0')}\`;lapsDiv.insertBefore(lapDiv,lapsDiv.firstChild);lapCount++}}function reset(){clearInterval(interval);startTime=0;elapsedTime=0;running=false;lapCount=1;document.getElementById('display').textContent='00:00:00';document.getElementById('startBtn').textContent='START';document.getElementById('laps').innerHTML=''}<\/script></body></html>`);
+            };
+
+            const openBlackjack = () => {
+                const game = window.open('', '_blank', 'width=600,height=700');
+                if (!game) return;
+                game.document.write(`<!DOCTYPE html><html><head><title>JARVIS Blackjack</title><style>*{margin:0;padding:0;box-sizing:border-box}body{background:linear-gradient(135deg,#000,#001a1a);color:#0ff;font-family:monospace;padding:30px;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center}h1{font-size:32px;margin-bottom:30px;letter-spacing:4px;text-shadow:0 0 15px #0ff}.hand{margin:20px 0;padding:20px;background:rgba(0,255,255,0.1);border:2px solid #0ff;border-radius:10px;width:500px}.hand h3{margin-bottom:15px;font-size:20px}.cards{display:flex;gap:10px;flex-wrap:wrap;min-height:100px}.card{width:70px;height:100px;background:rgba(255,255,255,0.9);border:2px solid #000;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:24px;color:#000;font-weight:bold}.buttons{display:flex;gap:15px;margin-top:30px}button{padding:15px 35px;background:rgba(0,255,255,0.1);border:2px solid #0ff;color:#0ff;border-radius:10px;font-size:18px;cursor:pointer;font-family:monospace;transition:all 0.3s}button:hover:not(:disabled){background:rgba(0,255,255,0.3)}button:disabled{opacity:0.4;cursor:not-allowed}#message{margin-top:20px;font-size:20px;font-weight:bold}</style></head><body><h1>⚡ BLACKJACK ⚡</h1><div class="hand"><h3>Dealer's Hand: <span id="dealerScore">0</span></h3><div class="cards" id="dealerCards"></div></div><div class="hand"><h3>Your Hand: <span id="playerScore">0</span></h3><div class="cards" id="playerCards"></div></div><div class="buttons"><button id="hitBtn" onclick="hit()">HIT</button><button id="standBtn" onclick="stand()">STAND</button><button onclick="newGame()">NEW GAME</button></div><div id="message"></div><script>let deck=[];let playerHand=[];let dealerHand=[];let gameOver=false;function createDeck(){const suits=['♠','♥','♦','♣'];const values=['A','2','3','4','5','6','7','8','9','10','J','Q','K'];deck=[];for(let suit of suits){for(let value of values){deck.push({value,suit,numValue:value==='A'?11:['J','Q','K'].includes(value)?10:parseInt(value)})}}}function shuffle(){for(let i=deck.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[deck[i],deck[j]]=[deck[j],deck[i]]}}function deal(){const card=deck.pop();return card}function calcScore(hand){let score=0;let aces=0;for(let card of hand){score+=card.numValue;if(card.value==='A')aces++}while(score>21&&aces>0){score-=10;aces--}return score}function updateDisplay(){document.getElementById('dealerCards').innerHTML=dealerHand.map((c,i)=>gameOver||i>0?\`<div class="card">\${c.value}\${c.suit}</div>\`:'<div class="card">?</div>').join('');document.getElementById('playerCards').innerHTML=playerHand.map(c=>\`<div class="card">\${c.value}\${c.suit}</div>\`).join('');document.getElementById('playerScore').textContent=calcScore(playerHand);document.getElementById('dealerScore').textContent=gameOver?calcScore(dealerHand):'?'}function hit(){if(gameOver)return;playerHand.push(deal());updateDisplay();if(calcScore(playerHand)>21){endGame('BUST! Dealer wins!')}else if(calcScore(playerHand)===21){stand()}}function stand(){gameOver=true;while(calcScore(dealerHand)<17){dealerHand.push(deal())}updateDisplay();const playerScore=calcScore(playerHand);const dealerScore=calcScore(dealerHand);if(dealerScore>21){endGame('Dealer busts! You win!')}else if(playerScore>dealerScore){endGame('You win!')}else if(dealerScore>playerScore){endGame('Dealer wins!')}else{endGame('Push! It\\'s a tie!')}}function endGame(msg){gameOver=true;document.getElementById('message').textContent=msg;document.getElementById('hitBtn').disabled=true;document.getElementById('standBtn').disabled=true;updateDisplay()}function newGame(){createDeck();shuffle();playerHand=[deal(),deal()];dealerHand=[deal(),deal()];gameOver=false;document.getElementById('message').textContent='';document.getElementById('hitBtn').disabled=false;document.getElementById('standBtn').disabled=false;updateDisplay();if(calcScore(playerHand)===21){stand()}}newGame()<\/script></body></html>`);
+            };
+
+            const openSimonSays = () => {
+                const game = window.open('', '_blank', 'width=500,height=600');
+                if (!game) return;
+                game.document.write(`<!DOCTYPE html><html><head><title>JARVIS Simon Says</title><style>*{margin:0;padding:0;box-sizing:border-box}body{background:linear-gradient(135deg,#000,#001a1a);color:#0ff;font-family:monospace;padding:30px;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center}h1{font-size:32px;margin-bottom:30px;letter-spacing:4px;text-shadow:0 0 15px #0ff}#score{font-size:24px;margin-bottom:30px}#board{display:grid;grid-template-columns:repeat(2,1fr);gap:20px;margin-bottom:30px}.button{width:150px;height:150px;border:4px solid #000;border-radius:15px;cursor:pointer;transition:all 0.2s}.button:hover{transform:scale(1.05)}.red{background:#ff0000}.red.active{background:#ff6666;box-shadow:0 0 30px #ff0000}.green{background:#00ff00}.green.active{background:#66ff66;box-shadow:0 0 30px #00ff00}.blue{background:#0000ff}.blue.active{background:#6666ff;box-shadow:0 0 30px #0000ff}.yellow{background:#ffff00}.yellow.active{background:#ffff66;box-shadow:0 0 30px #ffff00}button{padding:15px 35px;background:rgba(0,255,255,0.1);border:2px solid #0ff;color:#0ff;border-radius:10px;font-size:18px;cursor:pointer;font-family:monospace;transition:all 0.3s}button:hover{background:rgba(0,255,255,0.3)}#message{margin-top:20px;font-size:18px}</style></head><body><h1>⚡ SIMON SAYS ⚡</h1><div id="score">Score: 0</div><div id="board"><div class="button red" data-color="0"></div><div class="button green" data-color="1"></div><div class="button blue" data-color="2"></div><div class="button yellow" data-color="3"></div></div><button onclick="startGame()">START GAME</button><div id="message">Watch the pattern!</div><script>let sequence=[];let playerSequence=[];let level=0;let playing=false;const buttons=document.querySelectorAll('.button');const colors=['red','green','blue','yellow'];buttons.forEach(btn=>{btn.addEventListener('click',()=>{if(!playing)return;const color=btn.dataset.color;playerSequence.push(color);flashButton(btn);if(!checkSequence()){endGame();return}if(playerSequence.length===sequence.length){playerSequence=[];level++;document.getElementById('score').textContent='Score: '+level;setTimeout(nextRound,1000)}})});function flashButton(btn){btn.classList.add('active');setTimeout(()=>btn.classList.remove('active'),300)}function playSequence(){playing=false;let i=0;const interval=setInterval(()=>{const color=sequence[i];const btn=document.querySelector(\`[data-color="\${color}"]\`);flashButton(btn);i++;if(i>=sequence.length){clearInterval(interval);playing=true}},600)}function nextRound(){const newColor=Math.floor(Math.random()*4);sequence.push(newColor);playSequence()}function checkSequence(){for(let i=0;i<playerSequence.length;i++){if(playerSequence[i]!==sequence[i].toString()){return false}}return true}function startGame(){sequence=[];playerSequence=[];level=0;document.getElementById('score').textContent='Score: 0';document.getElementById('message').textContent='Watch the pattern!';nextRound()}function endGame(){playing=false;document.getElementById('message').textContent='Game Over! Score: '+level;setTimeout(()=>document.getElementById('message').textContent='Click START to play again',2000)}<\/script></body></html>`);
+            };
+
+            const openMinesweeper = () => {
+                window.open('https://minesweeperonline.com', '_blank');
+            };
+
+            const openTetris = () => {
+                window.open('https://tetris.com/play-tetris', '_blank');
+            };
+
+            const openBreakout = () => {
+                window.open('https://www.crazygames.com/game/breakout', '_blank');
+            };
+
+            const openFlappyBird = () => {
+                window.open('https://flappybird.io', '_blank');
+            };
+
+            const openPong = () => {
+                window.open('https://www.ponggame.org', '_blank');
+            };
+
+            const openSpaceInvaders = () => {
+                window.open('https://www.crazygames.com/game/space-invaders', '_blank');
+            };
+
+            const toggleMic = () => {
+                if (!recognitionRef.current) {
+                    alert('Speech recognition is not supported in this browser. Please use Google Chrome or Microsoft Edge for full voice functionality.');
+                    return;
+                }
+                if (isListening) {
+                    recognitionRef.current.stop();
+                } else {
+                    recognitionRef.current.start();
+                    setIsListening(true);
+                }
+            };
+
+            return (
+                <div className="min-h-screen bg-black text-cyan-400 flex flex-col relative overflow-hidden" style={{fontFamily:'monospace'}}>
+                    <div className="absolute inset-0 opacity-15 pointer-events-none grid-bg"></div>
+                    
+                    {/* Header with System Stats */}
+                    <header className="relative z-10 border-b-2 border-cyan-500 border-opacity-30 p-5" style={{background:'rgba(0,20,40,0.95)',backdropFilter:'blur(10px)'}}>
+                        <div className="max-w-7xl mx-auto">
+                            <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-4">
+                                    <div className="w-16 h-16 border-2 border-cyan-400 rounded-full flex items-center justify-center glow-effect" style={{background:'rgba(0,255,255,0.1)',animation:'pulse 2s infinite'}}>
+                                        <span style={{fontSize:'34px'}}>⚡</span>
+                                    </div>
+                                    <div>
+                                        <h1 style={{fontSize:'36px',fontWeight:'bold',letterSpacing:'5px',textShadow:'0 0 15px rgba(0,255,255,1)'}}>J.A.R.V.I.S.</h1>
+                                        <p style={{fontSize:'11px',opacity:0.7,letterSpacing:'1px'}}>Just A Rather Very Intelligent System</p>
+                                    </div>
+                                </div>
+                                <div className="flex gap-3">
+                                    <button onClick={() => setBackgroundListening(!backgroundListening)} className="w-16 h-16 border-2 rounded-xl flex items-center justify-center transition-all" style={{borderColor:backgroundListening?'#0f0':'#0ff',background:backgroundListening?'rgba(0,255,0,0.3)':'rgba(0,255,255,0.1)',animation:backgroundListening?'pulse 1.5s infinite':'none'}} title="Background Listening">
+                                        <span style={{fontSize:'24px',color:backgroundListening?'#0f0':'#0ff'}}>📡</span>
+                                    </button>
+                                    <button onClick={() => { setVoiceEnabled(!voiceEnabled); if (voiceEnabled) window.speechSynthesis.cancel(); }} className="w-16 h-16 border-2 border-cyan-400 rounded-xl flex items-center justify-center transition-all" style={{background:'rgba(0,255,255,0.1)'}} title="Voice Output">
+                                        <span style={{fontSize:'24px'}}>{voiceEnabled ? '🔊' : '🔇'}</span>
+                                    </button>
+                                    <button onClick={toggleMic} className="w-16 h-16 border-2 rounded-xl flex items-center justify-center transition-all" style={{borderColor:isListening?'#f00':'#0ff',background:isListening?'rgba(255,0,0,0.2)':'rgba(0,255,255,0.1)',animation:isListening?'pulse 1s infinite':'none'}} title="Microphone">
+                                        <span style={{fontSize:'24px',color:isListening?'#f00':'#0ff'}}>🎤</span>
+                                    </button>
+                                </div>
+                            </div>
+                            <div className="flex justify-between mt-4 text-xs opacity-60" style={{letterSpacing:'1px'}}>
+                                <span>🕐 {systemStats.time}</span>
+                                <span>📅 {systemStats.date}</span>
+                                <span>🔋 {systemStats.battery}</span>
+                                <span>💬 {messages.length} messages</span>
+                            </div>
+                        </div>
+                    </header>
+
+                    {/* Messages */}
+                    <main className="flex-1 overflow-y-auto p-8 relative z-10" style={{scrollBehavior:'smooth'}}>
+                        <div className="max-w-6xl mx-auto space-y-5">
+                            {messages.map((msg, i) => (
+                                <div key={i} className={`flex message-appear ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                                    <div>
+                                        <div className="max-w-3xl p-5 rounded-2xl" style={{background:msg.role==='user'?'rgba(0,255,255,0.2)':'rgba(0,100,255,0.15)',border:msg.role==='user'?'1px solid rgba(0,255,255,0.5)':'1px solid rgba(0,150,255,0.4)',borderBottomRightRadius:msg.role==='user'?'5px':'20px',borderBottomLeftRadius:msg.role==='assistant'?'5px':'20px',boxShadow:'0 4px 15px rgba(0,0,0,0.3)'}}>
+                                            <p style={{fontSize:'16px',lineHeight:'1.7',letterSpacing:'0.3px'}}>{msg.content}</p>
+                                        </div>
+                                        {msg.timestamp && (
+                                            <div className="text-xs opacity-40 mt-1" style={{textAlign:msg.role==='user'?'right':'left',paddingLeft:'10px',paddingRight:'10px'}}>{msg.timestamp}</div>
+                                        )}
+                                    </div>
+                                </div>
+                            ))}
+                            {isProcessing && (
+                                <div className="flex justify-start">
+                                    <div className="p-5 rounded-2xl" style={{background:'rgba(0,100,255,0.15)',border:'1px solid rgba(0,150,255,0.4)'}}>
+                                        <div className="flex gap-2">
+                                            {[0, 0.2, 0.4].map((delay, i) => (
+                                                <div key={i} className="w-3 h-3 bg-cyan-400 rounded-full animate-bounce" style={{animationDelay:`${delay}s`}}></div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+                            <div ref={messagesEndRef} />
+                        </div>
+                    </main>
+
+                    {/* Input */}
+                    <footer className="relative z-10 border-t-2 border-cyan-500 border-opacity-30 p-6" style={{background:'rgba(0,20,40,0.95)',backdropFilter:'blur(10px)'}}>
+                        <div className="max-w-6xl mx-auto">
+                            <div className="flex gap-4">
+                                <input type="text" value={input} onChange={(e) => setInput(e.target.value)} onKeyPress={(e) => e.key === 'Enter' && handleSend()} placeholder="How may I assist you, sir?" className="flex-1 border-2 border-cyan-400 border-opacity-40 rounded-xl px-8 py-5 text-cyan-400 outline-none transition-all text-lg glow-effect" style={{background:'rgba(0,255,255,0.05)',boxShadow:'inset 0 2px 10px rgba(0,0,0,0.3)',letterSpacing:'0.5px'}} />
+                                <button onClick={() => handleSend()} disabled={!input.trim() || isProcessing} className="w-20 h-20 border-2 border-cyan-400 rounded-xl flex items-center justify-center transition-all disabled:opacity-40 disabled:cursor-not-allowed glow-effect" style={{background:'rgba(0,255,255,0.1)',fontSize:'30px'}}>
+                                    📤
+                                </button>
+                            </div>
+                            <div className="text-center mt-4" style={{fontSize:'15px',opacity:0.7,letterSpacing:'0.5px'}}>
+                                {backgroundListening ? `🎯 Background Listening Active - Say "${WAKE_WORD}" to activate` : isListening ? '🎤 Listening to your command...' : '⚡ All systems ready - Type or speak your command, sir'}
+                            </div>
+                        </div>
+                    </footer>
+                </div>
+            );
+        }
+
+        ReactDOM.render(<JARVIS />, document.getElementById('root'));
+    </script>
+</body>
+</html>
